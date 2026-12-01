@@ -338,6 +338,46 @@ fn test_a_sweep_whose_backup_lacks_an_archived_tip_keeps_that_branch_and_exits_1
     );
 }
 
+/// Under `safe.bareRepository = explicit`, git opens a bare repository only
+/// when it is named, so the compare names the backup with `--git-dir`: a
+/// branch archived before the sweep passes its compare and is deleted on
+/// that archive, with no second one written.
+#[test]
+fn test_an_archived_branch_passes_its_compare_where_bare_repositories_must_be_named() {
+    let s = Sandbox::new();
+    let repo = clone(&s);
+    s.git(&repo, &["checkout", "--quiet", "-b", "preview/solo"]);
+    s.commit(&repo, "solo.txt", "only on preview/solo\n");
+    s.git(&repo, &["checkout", "--quiet", "main"]);
+    let written = s.run_json(
+        &["archive", "write", "preview/solo", "--repository", &repo],
+        None,
+        0,
+    );
+    let archived = &written["repositories"][0]["backup"]["compares"][0]["ref"];
+    assert!(archived.is_string(), "{written:#}");
+    fs::OpenOptions::new()
+        .append(true)
+        .open(join(&s.var("HOME"), ".gitconfig"))
+        .and_then(|mut config| {
+            std::io::Write::write_all(&mut config, b"[safe]\n\tbareRepository = explicit\n")
+        })
+        .expect("the sandbox's git configuration");
+    let report = sweep(&s, &repo, &[], 0);
+    let deleted = branch(&report, "preview/solo");
+    assert!(codes(&deleted["attention"]).is_empty(), "{deleted:#}");
+    assert_eq!(
+        (&deleted["action"], &deleted["outcome"], &deleted["archive"]),
+        (&Value::from("delete"), &Value::from("done"), &Value::Null),
+        "{deleted:#}"
+    );
+    assert_eq!(deleted["survives"][0]["ref"], *archived, "{deleted:#}");
+    assert_eq!(
+        rev_parse(&s, &join(&repo, ".git"), "refs/heads/preview/solo"),
+        None
+    );
+}
+
 #[test]
 fn test_the_last_line_asks_for_a_backup_of_the_new_archives() {
     let s = Sandbox::new();

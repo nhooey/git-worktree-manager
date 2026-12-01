@@ -200,20 +200,10 @@ fn push_args(backup: &Path, archives: &[RefFacts]) -> Vec<OsString> {
         .collect()
 }
 
-/// `args` on the backup itself, named by `--git-dir`: a backup folder that
-/// isn't a repository, inside one such as a home folder kept in git, would
-/// otherwise be read as that repository.
-fn in_backup(backup: &Path, args: &[&str]) -> Vec<OsString> {
-    [OsString::from("--git-dir"), backup.as_os_str().to_owned()]
-        .into_iter()
-        .chain(args.iter().map(OsString::from))
-        .collect()
-}
-
 fn fsck_args(backup: &Path) -> Vec<OsString> {
-    in_backup(
+    backup::in_backup(
         backup,
-        &[
+        [
             "fsck",
             "--connectivity-only",
             "--no-dangling",
@@ -223,9 +213,9 @@ fn fsck_args(backup: &Path) -> Vec<OsString> {
 }
 
 fn rev_list_args(backup: &Path, tip: Oid) -> Vec<OsString> {
-    in_backup(
+    backup::in_backup(
         backup,
-        &[
+        [
             "rev-list",
             "--objects",
             "--missing=error",
@@ -236,7 +226,7 @@ fn rev_list_args(backup: &Path, tip: Oid) -> Vec<OsString> {
 }
 
 fn rev_parse_args(backup: &Path, reference: &str) -> Vec<OsString> {
-    in_backup(backup, &["rev-parse", "--verify", "--quiet", reference])
+    backup::in_backup(backup, ["rev-parse", "--verify", "--quiet", reference])
 }
 
 /// Fetches one archive's objects, writing no ref and no `FETCH_HEAD`.
