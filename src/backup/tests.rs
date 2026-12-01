@@ -124,12 +124,30 @@ fn failed() -> Completed {
     }
 }
 
-fn walk(oids: &[Oid]) -> Vec<String> {
-    ["rev-list", "--objects", "--missing=error", "--quiet"]
+/// `args` on the backup named by `--git-dir`, which git needs to open a
+/// bare repository under `safe.bareRepository = explicit`.
+fn backup_args<S: Into<String>>(args: impl IntoIterator<Item = S>) -> Vec<String> {
+    ["--git-dir".to_owned(), BACKUP.to_owned()]
         .into_iter()
-        .map(str::to_owned)
-        .chain(oids.iter().map(|o| o.0.to_string()))
+        .chain(args.into_iter().map(Into::into))
         .collect()
+}
+
+fn rev_parse_all(names: &[String]) -> Vec<String> {
+    backup_args(
+        ["rev-parse".to_owned()]
+            .into_iter()
+            .chain(names.iter().cloned()),
+    )
+}
+
+fn walk(oids: &[Oid]) -> Vec<String> {
+    backup_args(
+        ["rev-list", "--objects", "--missing=error", "--quiet"]
+            .into_iter()
+            .map(str::to_owned)
+            .chain(oids.iter().map(|o| o.0.to_string())),
+    )
 }
 
 fn compared(archives: &[ArchiveFacts]) -> Vec<(String, Option<bool>)> {
@@ -143,17 +161,10 @@ fn compared(archives: &[ArchiveFacts]) -> Vec<(String, Option<bool>)> {
 fn test_only_the_archives_of_live_tips_are_compared() {
     let archives = vec![archive("a", 'a'), archive("old", 'c'), archive("b", 'b')];
     let tips = BTreeSet::from([oid('a'), oid('b')]);
-    let refs = |names: &[&str]| -> Vec<String> {
-        ["rev-parse"]
-            .into_iter()
-            .chain(names.iter().copied())
-            .map(str::to_owned)
-            .collect()
-    };
     let system = Fake::new("2026-11-19T09:12:00Z".parse().expect("a time"))
         .with_git(
             BACKUP,
-            refs(&[&archives[0].reference, &archives[2].reference]),
+            rev_parse_all(&[archives[0].reference.clone(), archives[2].reference.clone()]),
             lines(&[oid('a'), oid('b')]),
         )
         .with_git(BACKUP, walk(&[oid('a'), oid('b')]), Completed::ok(""));
@@ -176,7 +187,7 @@ fn test_a_failed_walk_falls_back_to_one_per_tip() {
     let system = Fake::new("2026-11-19T09:12:00Z".parse().expect("a time"))
         .with_git(
             BACKUP,
-            ["rev-parse"].into_iter().map(str::to_owned).chain(names),
+            rev_parse_all(&names),
             // The last ref names another commit than the one read.
             lines(&[oid('a'), oid('b'), oid('d')]),
         )
@@ -198,16 +209,9 @@ fn test_a_failed_rev_parse_falls_back_to_one_per_ref() {
     let archives = vec![archive("a", 'a'), archive("gone", 'b')];
     let tips = BTreeSet::from([oid('a'), oid('b')]);
     let names: Vec<String> = archives.iter().map(|a| a.reference.clone()).collect();
-    let verify = |name: &str| ["rev-parse", "--verify", "--quiet", name].map(str::to_owned);
+    let verify = |name: &str| backup_args(["rev-parse", "--verify", "--quiet", name]);
     let system = Fake::new("2026-11-19T09:12:00Z".parse().expect("a time"))
-        .with_git(
-            BACKUP,
-            ["rev-parse"]
-                .into_iter()
-                .map(str::to_owned)
-                .chain(names.clone()),
-            failed(),
-        )
+        .with_git(BACKUP, rev_parse_all(&names), failed())
         .with_git(BACKUP, verify(&names[0]), lines(&[oid('a')]))
         .with_git(BACKUP, verify(&names[1]), failed())
         .with_git(BACKUP, walk(&[oid('a'), oid('b')]), Completed::ok(""));

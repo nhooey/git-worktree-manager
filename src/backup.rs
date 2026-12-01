@@ -3,6 +3,7 @@
 //! Nothing in it is pushed to any remote.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
@@ -12,7 +13,7 @@ use crate::environment::Environment;
 use crate::model::Oid;
 use crate::model::facts::{ArchiveFacts, BackupFacts};
 use crate::names;
-use crate::system::{Failure, System, args};
+use crate::system::{Failure, System};
 
 /// The archive refs' namespace.
 pub const ARCHIVE_PREFIX: &str = "refs/archive/";
@@ -106,6 +107,21 @@ pub fn unique_refs<S: AsRef<str>>(wanted: &[S], existing: &BTreeSet<String>) -> 
         .0
 }
 
+/// `args` on the backup itself, named by `--git-dir`. Git opens a bare
+/// repository it finds from the working directory only while
+/// `safe.bareRepository` allows it, and a backup folder that isn't a
+/// repository, inside one such as a home folder kept in git, would
+/// otherwise be read as that repository.
+pub fn in_backup<S: AsRef<OsStr>>(
+    backup: &Path,
+    args: impl IntoIterator<Item = S>,
+) -> Vec<OsString> {
+    [OsString::from("--git-dir"), backup.as_os_str().to_owned()]
+        .into_iter()
+        .chain(args.into_iter().map(|arg| arg.as_ref().to_owned()))
+        .collect()
+}
+
 /// The backup at `path` and its archive refs, read through gitoxide; no
 /// archives when it doesn't exist yet.
 ///
@@ -179,7 +195,7 @@ fn rev_parse(
     backup: &Path,
     refs: &[&str],
 ) -> Result<Vec<Option<Oid>>, Failure> {
-    let all = system.git(backup, &args(["rev-parse"].iter().chain(refs)))?;
+    let all = system.git(backup, &in_backup(backup, ["rev-parse"].iter().chain(refs)))?;
     let names: Vec<Option<Oid>> = String::from_utf8_lossy(&all.stdout)
         .lines()
         .map(Oid::from_hex)
@@ -191,7 +207,7 @@ fn rev_parse(
         .map(|reference| {
             let one = system.git(
                 backup,
-                &args(["rev-parse", "--verify", "--quiet", reference]),
+                &in_backup(backup, ["rev-parse", "--verify", "--quiet", reference]),
             )?;
             Ok(one
                 .success()
@@ -208,7 +224,8 @@ fn complete(system: &impl System, backup: &Path, oids: &[Oid]) -> Result<BTreeSe
         system
             .git(
                 backup,
-                &args(
+                &in_backup(
+                    backup,
                     ["rev-list", "--objects", "--missing=error", "--quiet"]
                         .map(str::to_owned)
                         .into_iter()
