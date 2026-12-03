@@ -335,6 +335,12 @@ impl System for Broken {
     fn write_file(&mut self, path: &Path, bytes: &[u8]) -> Result<(), Failure> {
         self.fake.write_file(path, bytes)
     }
+    fn write_executable(&mut self, path: &Path, bytes: &[u8]) -> Result<(), Failure> {
+        self.fake.write_executable(path, bytes)
+    }
+    fn create_dir(&mut self, path: &Path) -> Result<(), Failure> {
+        self.fake.create_dir(path)
+    }
     fn copy_new(&mut self, from: &Path, to: &Path) -> Result<(), Failure> {
         self.fake.copy_new(from, to)
     }
@@ -1025,5 +1031,308 @@ fn test_the_shim_adds_under_5_ms_to_a_1000_ref_fetch() {
     assert!(
         over_empty < allowed,
         "the shim added {over_empty:?} over the empty hook, of {allowed:?} allowed"
+    );
+}
+
+// post-checkout, post-rewrite, install and uninstall --------------------------
+
+#[test]
+fn test_post_checkout_logs_checkout_and_worktree_add() {
+    // Main worktree checkout.
+    let mut main_sys = Fake {
+        current_dir: PathBuf::from("/src/app"),
+        ..Fake::new("2026-11-19T09:12:00Z".parse().expect("a time"))
+    }
+    .with_environment(environment(Some(LOG), None))
+    .with_file("/src/app/.git/HEAD", "ref: refs/heads/feat\n");
+    let args: Vec<OsString> = [PROGRAM, "hook", "post-checkout", A, B, "1"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    assert_eq!(cli::run(args, &mut main_sys), Status::Done);
+    let lines = appended(&main_sys.acts);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].1["event"], "checkout");
+    assert_eq!(lines[0].1["branch"], "feat");
+    assert_eq!(lines[0].1["worktree"], "/src/app");
+
+    // Linked worktree with all-zero old => worktree-add, with a quote in the path.
+    let quoted_wt = "/src/app.worktrees/it\"s-fix";
+    let mut linked_sys = Fake {
+        current_dir: PathBuf::from(quoted_wt),
+        ..Fake::new("2026-11-19T09:12:00Z".parse().expect("a time"))
+    }
+    .with_environment(environment(Some(LOG), None))
+    .with_file(
+        format!("{quoted_wt}/.git"),
+        "gitdir: /src/app/.git/worktrees/fix\n",
+    )
+    .with_file("/src/app/.git/worktrees/fix/commondir", "../..\n")
+    .with_file("/src/app/.git/worktrees/fix/HEAD", "ref: refs/heads/fix\n");
+    let args: Vec<OsString> = [PROGRAM, "hook", "post-checkout", ZERO, B, "1"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    assert_eq!(cli::run(args, &mut linked_sys), Status::Done);
+    let lines = appended(&linked_sys.acts);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].1["event"], "worktree-add");
+    assert_eq!(lines[0].1["branch"], "fix");
+    assert_eq!(lines[0].1["worktree"], quoted_wt);
+    assert_eq!(lines[0].1["new"], B);
+}
+
+#[test]
+fn test_post_checkout_and_post_rewrite_errors_still_exit_0() {
+    let mut bad_checkout = Fake::new("2026-11-19T09:12:00Z".parse().expect("a time"))
+        .with_environment(environment(Some(LOG), None));
+    let args: Vec<OsString> = [PROGRAM, "hook", "post-checkout", "bad-oid", B, "1"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    assert_eq!(cli::run(args, &mut bad_checkout), Status::Done);
+    assert!(!bad_checkout.stderr.is_empty());
+    assert_eq!(bad_checkout.stdout, "");
+
+    let mut bad_rewrite = fake(&format!("garbage\n{A} {B}\n"), Some(LOG), None);
+    let args: Vec<OsString> = [PROGRAM, "hook", "post-rewrite", "rebase"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    assert_eq!(cli::run(args, &mut bad_rewrite), Status::Done);
+    let lines = appended(&bad_rewrite.acts);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].1["event"], "rewrite");
+    assert_eq!(lines[0].1["cause"], "rebase");
+    assert_eq!(lines[0].1["old"], A);
+    assert_eq!(lines[0].1["new"], B);
+    assert!(!bad_rewrite.stderr.is_empty());
+}
+
+#[test]
+fn test_hook_install_is_idempotent_and_uninstall_removes_only_marked_files() {
+    let s = Sandbox::new();
+    let repo = s.cloned();
+    let hooks_dir = join(&repo, ".git/hooks");
+
+    // Dry run writes nothing.
+    let dry = s.run(
+        &[
+            "hook",
+            "install",
+            "--repository",
+            &repo,
+            "--dry-run",
+            "--format",
+            "json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(dry.code, 0, "{}", dry.stderr);
+    let dry_json: Value = serde_json::from_str(&dry.stdout).expect("JSON");
+    assert_eq!(dry_json["dry_run"], true);
+    for hook in ["reference-transaction", "post-checkout", "post-rewrite"] {
+        assert!(!sandbox::exists(&join(&hooks_dir, hook)));
+    }
+
+    // Install writes all three hooks and marks them executable.
+    let first = s.run(
+        &["hook", "install", "--repository", &repo, "--format", "json"],
+        None,
+        &[],
+    );
+    assert_eq!(first.code, 0, "{}", first.stderr);
+    let first_json: Value = serde_json::from_str(&first.stdout).expect("JSON");
+    assert_eq!(first_json["command"], "hook install");
+    let mut mtimes = Vec::new();
+    for hook in ["reference-transaction", "post-checkout", "post-rewrite"] {
+        let path = join(&hooks_dir, hook);
+        assert!(sandbox::exists(&path), "{hook}");
+        let meta = fs::metadata(&path).expect("metadata");
+        assert!(meta.permissions().mode() & 0o111 != 0, "{hook} executable");
+        mtimes.push((hook, meta.modified().expect("mtime")));
+    }
+
+    // Second install is idempotent and leaves matching files untouched.
+    let second = s.run(
+        &["hook", "install", "--repository", &repo, "--format", "json"],
+        None,
+        &[],
+    );
+    assert_eq!(second.code, 0, "{}", second.stderr);
+    let second_json: Value = serde_json::from_str(&second.stdout).expect("JSON");
+    for entry in second_json["hooks"].as_array().expect("hooks") {
+        assert_eq!(entry["outcome"], "unchanged", "{entry}");
+    }
+    for (hook, before) in mtimes {
+        let after = fs::metadata(join(&hooks_dir, hook))
+            .expect("metadata")
+            .modified()
+            .expect("mtime");
+        assert_eq!(before, after, "{hook} mtime changed");
+    }
+
+    // Replace post-checkout with a foreign hook and verify uninstall leaves it alone.
+    let foreign = "#!/bin/sh\nlefthook run post-checkout \"$@\"\n";
+    s.write(&join(&hooks_dir, "post-checkout"), foreign);
+    let uninstall = s.run(
+        &[
+            "hook",
+            "uninstall",
+            "--repository",
+            &repo,
+            "--format",
+            "json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(uninstall.code, 0, "{}", uninstall.stderr);
+    assert!(!sandbox::exists(&join(&hooks_dir, "reference-transaction")));
+    assert!(!sandbox::exists(&join(&hooks_dir, "post-rewrite")));
+    assert_eq!(sandbox::read(&join(&hooks_dir, "post-checkout")), foreign);
+}
+
+#[test]
+fn test_hook_install_refuses_lefthook_file_and_relative_hooks_path() {
+    let s = Sandbox::new();
+    let repo = s.cloned();
+    let hooks_dir = join(&repo, ".git/hooks");
+    let lefthook = "#!/bin/sh\n# generated by lefthook\nlefthook run post-checkout \"$@\"\n";
+    let post_checkout = join(&hooks_dir, "post-checkout");
+    s.write(&post_checkout, lefthook);
+
+    let ran = s.run(
+        &["hook", "install", "--repository", &repo, "--format", "json"],
+        None,
+        &[],
+    );
+    assert_eq!(ran.code, 1, "{}", ran.stdout);
+    assert!(ran.stderr.contains("post-checkout"), "{}", ran.stderr);
+    let json: Value = serde_json::from_str(&ran.stdout).expect("JSON");
+    let hooks = json["hooks"].as_array().expect("hooks");
+    assert_eq!(hooks[0]["outcome"], "installed");
+    assert_eq!(hooks[1]["outcome"], "refused");
+    assert_eq!(hooks[2]["outcome"], "installed");
+    assert_eq!(sandbox::read(&post_checkout), lefthook);
+
+    // Relative core.hooksPath is reported and refused.
+    let s2 = Sandbox::new();
+    let rel_repo = s2.cloned();
+    s2.git(
+        &rel_repo,
+        &["config", "--local", "core.hooksPath", ".git/hooks"],
+    );
+    let rel = s2.run(
+        &[
+            "hook",
+            "install",
+            "--repository",
+            &rel_repo,
+            "--format",
+            "json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(rel.code, 1);
+    assert!(rel.stderr.contains("relative"), "{}", rel.stderr);
+
+    // Absolute core.hooksPath is honoured.
+    let abs_hooks = join(&s2.tmp, "custom-hooks");
+    s2.git(
+        &rel_repo,
+        &["config", "--local", "core.hooksPath", &abs_hooks],
+    );
+    let abs = s2.run(
+        &[
+            "hook",
+            "install",
+            "--repository",
+            &rel_repo,
+            "--format",
+            "json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(abs.code, 0, "{}", abs.stderr);
+    assert!(sandbox::exists(&join(&abs_hooks, "reference-transaction")));
+    assert!(sandbox::exists(&join(&abs_hooks, "post-checkout")));
+    assert!(sandbox::exists(&join(&abs_hooks, "post-rewrite")));
+}
+
+#[test]
+fn test_installed_hooks_log_checkout_worktree_add_and_rewrites_in_real_git() {
+    let s = Sandbox::new();
+    let repo = s.cloned();
+
+    let installed = s.run(&["hook", "install", "--repository", &repo], None, &[]);
+    assert_eq!(installed.code, 0, "{}", installed.stderr);
+
+    let common = s.git(
+        &repo,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    );
+    let log = names::state_dir(&s.environment(), Path::new(&real(common.trim())))
+        .expect("state dir")
+        .join(names::EVENTS_FILE)
+        .to_string_lossy()
+        .into_owned();
+
+    // 1. Checkout a new branch.
+    s.git(&repo, &["checkout", "--quiet", "-b", "topic"]);
+    // 2. Commit and amend (post-rewrite amend).
+    let original = s.commit(&repo, "a.txt", "v1\n");
+    s.write(&join(&repo, "a.txt"), "v2\n");
+    s.git(&repo, &["add", "a.txt"]);
+    s.git(&repo, &["commit", "--quiet", "--amend", "--no-edit"]);
+    let amended = s.git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+
+    // 3. Create a linked worktree with a single quote in its name (post-checkout -> worktree-add).
+    let wt = join(&s.tmp, "wt-it's-here");
+    s.git(
+        &repo,
+        &["worktree", "add", "--quiet", "-b", "wt-branch", &wt],
+    );
+
+    // 4. Advance main and rebase topic onto it (post-rewrite rebase).
+    s.git(&repo, &["checkout", "--quiet", "main"]);
+    s.commit(&repo, "main.txt", "main\n");
+    s.git(&repo, &["checkout", "--quiet", "topic"]);
+    s.git(&repo, &["rebase", "--quiet", "main"]);
+    let rebased = s.git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+
+    let lines = logged(&log);
+    assert!(
+        lines
+            .iter()
+            .any(|e| e["event"] == "checkout" && e["branch"] == "topic"),
+        "missing checkout event: {lines:?}"
+    );
+    assert!(
+        lines.iter().any(|e| {
+            e["event"] == "rewrite"
+                && e["cause"] == "amend"
+                && e["old"] == original
+                && e["new"] == amended
+        }),
+        "missing amend rewrite event: {lines:?}"
+    );
+    assert!(
+        lines.iter().any(|e| {
+            e["event"] == "rewrite"
+                && e["cause"] == "rebase"
+                && e["old"] == amended
+                && e["new"] == rebased
+        }),
+        "missing rebase rewrite event: {lines:?}"
+    );
+    assert!(
+        lines.iter().any(|e| {
+            e["event"] == "worktree-add" && e["branch"] == "wt-branch" && e["worktree"] == real(&wt)
+        }),
+        "missing worktree-add event: {lines:?}"
     );
 }

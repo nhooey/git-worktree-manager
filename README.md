@@ -45,6 +45,10 @@ Every command takes `--help`, and long options only.
 | [`rules`](#rules-and-facts) | Prints the rules, each with its id |
 | [`facts`](#rules-and-facts) | Prints the facts the plan is made from, for debugging; its shape may move |
 | [`hook reference-transaction`](#the-hook) | Logs each committed ref change, and starts `sweep --unattended` when the default branch's ref is among them |
+| [`hook post-checkout`](#the-hook) | Logs a checkout, or a `worktree-add` when `old` is all zeros in a linked worktree |
+| [`hook post-rewrite`](#the-hook) | Logs each old-to-new commit pair replaced by an amend or rebase |
+| [`hook install`](#installing-the-hook) | Installs the three git hook shims into the repository's hooks folder |
+| [`hook uninstall`](#installing-the-hook) | Removes only the git hook shims installed by this program |
 
 ### status
 
@@ -365,6 +369,7 @@ Each has `schema` and `command`, the command's name as it is typed, such as `"ar
 | `disk` | `{"schema", "command", "floors": {"build_gb", "cleanup_only_gb"}, "disks": [{"path", "free_gb", "state"}]}`, the state `ok`, `below-build` or `cleanup-only` |
 | `rules` | `{"schema", "command", "branch_rules": [{"id", "state", "when", "action", "reason"}], "worktree_tests": [{"name", "passes", "reason"}], "worktree_rules": [{"id", "when", "action"}], "reasons": [{"code", "text"}], "attention": [{"code", "on", "when"}]}` |
 | `facts` | `{"schema", "command", "facts", "settings"}`, one object per repository, in either format |
+| `hook install`, `hook uninstall` | `{"schema", "command", "dry_run", "hooks_dir", "hooks": [{"hook", "path", "outcome", "detail"}], "gc_root": {"path", "outcome", "detail"}}` |
 
 ## The rules
 
@@ -497,11 +502,14 @@ In each repository, in order:
 
 ## The hook
 
-`hook reference-transaction <state>` is git's `reference-transaction` hook.
+Three subcommands back git's hooks:
 
-- **In any state but `committed`** it returns at once.
-- **On `committed`** it opens no repository and runs no `git`. It appends one JSON line per ref to the log, in `write`s of whole lines under 4 KB each, so lines from hooks running at once never interleave. When the default branch's ref is among the refs, it starts `sweep --unattended --repository <the folder git ran it in>` detached, in `/`, since that folder may be a worktree the sweep removes, in a process group of its own, with its standard streams on `/dev/null`.
-- **A symbolic side** (`ref:<target>`) is logged as 40 zeros, so a ref that turns symbolic is logged like a deletion, and one that stops being symbolic like a creation. A change with both sides symbolic, or symbolic and null, and a blank line are passed over; a line of git's input that isn't `<old> <new> <ref>` is said on standard error.
+- **`hook reference-transaction <state>`:** returns at once in any state but `committed`. On `committed` it opens no repository and runs no `git`: it appends one JSON line per ref to the log, in `write`s of whole lines under 4 KB each, so lines from hooks running at once never interleave. When the default branch's ref is among the refs, it starts `sweep --unattended --repository <the folder git ran it in>` detached, in `/`, since that folder may be a worktree the sweep removes, in a process group of its own, with its standard streams on `/dev/null`.
+  - A symbolic side (`ref:<target>`) is logged as 40 zeros, so a ref that turns symbolic is logged like a deletion, and one that stops being symbolic like a creation. A change with both sides symbolic, or symbolic and null, and a blank line are passed over; a line of git's input that isn't `<old> <new> <ref>` is said on standard error.
+- **`hook post-checkout <old> <new> <flag>`:** logs a `checkout` line, or a `worktree-add` line when `<old>` is all zeros in a linked worktree, with the branch read from the worktree's `HEAD` file without running `git`.
+- **`hook post-rewrite <cause>`:** reads `<old> <new>` pairs from standard input and logs one `rewrite` line per pair, so commits replaced by an amend or rebase can be found later.
+
+All three exit 0 once their arguments parse, whatever else fails, so they never fail git.
 
 ### The log
 
@@ -511,10 +519,12 @@ The log, `events.jsonl` in the repository's state folder, is JSON Lines, one obj
 | --- | --- |
 | `time` | When the line was written, an RFC 3339 UTC time, such as `2026-11-19T09:12:00.501613Z` |
 | `pid` | The process that wrote it |
-| `event` | `ref` for a ref change the hook saw, `archived` for an archive a sweep or `finish` wrote |
+| `event` | `ref`, `checkout`, `worktree-add`, `rewrite`, or `archived` |
 | `ref` | The ref changed, or the archive ref written |
-| `old`, `new` | On a `ref` line: the ref's object names before and after, each 40 hex digits; 40 zeros for a creation's `old`, a deletion's `new`, an `old` git didn't give, and a symbolic side |
+| `old`, `new` | On a `ref`, `checkout` or `rewrite` line: the object names before and after, each 40 hex digits; 40 zeros for a creation's `old`, a deletion's `new`, an `old` git didn't give, and a symbolic side |
 | `ref_bytes` | On a `ref` line whose ref name was cut to keep the line under 4 KB: the name's whole length in bytes. The cut name ends in `...`, which no real ref name can |
+| `worktree`, `flag`, `branch` | On `checkout` and `worktree-add` lines: the worktree path, git's checkout flag (`checkout`), and the branch read from `HEAD` or null when detached |
+| `cause` | On a `rewrite` line: git's rewrite cause (`amend` or `rebase`) |
 | `branch`, `tip`, `reason` | On an `archived` line: the branch, the commit archived, and `finish --abandon`'s reason or null |
 
 The branches deleted, or turned into symbolic refs, with the tip each had before:
@@ -525,34 +535,23 @@ jq -c 'select(.event == "ref" and (.ref | startswith("refs/heads/")) and .new ==
 
 ### Installing the hook
 
-No command installs the hook: until its shim is in a repository's hooks folder, nothing logs that repository's ref changes, and no sweep starts by itself there. The shim is three lines of `sh` that `exec` the binary with `WORKTREE_MANAGER_LOG` and `WORKTREE_MANAGER_DEFAULT_REF` set; the library's `hook::shim` builds the same text. For a clone of `app` whose default branch is `main`, it is:
+```text
+git-worktree-manager hook install [--repository <checkout>] [--default-branch <branch>] [--dry-run] [--format text|json]
+git-worktree-manager hook uninstall [--repository <checkout>] [--dry-run] [--format text|json]
+```
+
+`hook install` writes the three shims (`reference-transaction`, `post-checkout` and `post-rewrite`) into `<common dir>/hooks/`, or `core.hooksPath` when the repository sets an absolute one; a relative `core.hooksPath` is reported and refused because it breaks in linked worktrees.
+
+- **Marker line:** every shim carries `# git-worktree-manager hook; do not edit`. `hook install` refuses an existing hook file without that marker, naming it and exiting 1, while leaving matching files untouched so repeated runs (such as on dev-shell entry) write nothing. `hook uninstall` removes only files carrying the marker.
+- **Nix GC root:** when the binary lives in `/nix/store/` and `nix-store` is on `PATH`, `hook install` registers `<common dir>/git-worktree-manager/program` as an indirect garbage-collection root so `nix-collect-garbage` keeps the binary alive; `hook uninstall` removes it.
+- **The shims:** each checks `[ -x '<program>' ] || exit 0` (and `reference-transaction` also checks `[ "$1" = committed ]` first), so a missing binary or non-committed transaction never fails git. For a clone of `app` whose default branch is `main`, `reference-transaction` is:
 
 ```sh
 #!/bin/sh
+# git-worktree-manager hook; do not edit
 [ "$1" = committed ] && [ -x '/nix/store/…-git-worktree-manager-0.2.0/bin/git-worktree-manager' ] || exit 0
 WORKTREE_MANAGER_LOG='/Users/…/.local/state/git-worktree-manager/app-1a2b3c4d/events.jsonl' WORKTREE_MANAGER_DEFAULT_REF='refs/remotes/origin/main' exec '/nix/store/…-git-worktree-manager-0.2.0/bin/git-worktree-manager' hook reference-transaction "$@"
 ```
-
-To install it, run this in the repository, with paths that hold no single quote:
-
-```sh
-common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P)
-name=$(basename "${common%/.git}" .git)
-key="$name-$(printf %s "$common" | shasum -a 256 | cut -c1-8)"
-log="${XDG_STATE_HOME:-$HOME/.local/state}/git-worktree-manager/$key/events.jsonl"
-program=$(command -v git-worktree-manager)
-default=$(git symbolic-ref refs/remotes/origin/HEAD)
-hook="$(git rev-parse --git-path hooks)/reference-transaction"
-printf '%s\n' '#!/bin/sh' \
-  "[ \"\$1\" = committed ] && [ -x '$program' ] || exit 0" \
-  "WORKTREE_MANAGER_LOG='$log' WORKTREE_MANAGER_DEFAULT_REF='$default' exec '$program' hook reference-transaction \"\$@\"" \
-  > "$hook"
-chmod a+x "$hook"
-```
-
-It names the binary by its path, so after the binary moves, as with a new Nix store path, run it again.
-
-A failing hook aborts git's transaction in the `preparing` and `prepared` states, so the shim starts the binary only on `committed`, where git ignores the exit status, and exits 0 when the binary is gone, as after a Nix garbage collection.
 
 What the hook costs:
 

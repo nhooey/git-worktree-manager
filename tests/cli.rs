@@ -47,6 +47,10 @@ fn test_the_commands_are_the_nodes() {
             "facts",
             "hook",
             "hook reference-transaction",
+            "hook post-checkout",
+            "hook post-rewrite",
+            "hook install",
+            "hook uninstall",
         ]
     );
 }

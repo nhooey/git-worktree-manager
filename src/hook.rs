@@ -1,15 +1,29 @@
-//! git's `reference-transaction` hook: the log's lines from git's input,
-//! built without opening the repository.
+//! git's hooks (`reference-transaction`, `post-checkout`, `post-rewrite`) and
+//! their installer: pure log-line formatting, shim generation, and
+//! install/uninstall planning.
 
+pub mod install;
 mod shim;
 
-pub use shim::shim;
+pub use shim::{is_ours, marker, shim, shim_for};
+
+use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 
 use crate::model::Oid;
+use crate::model::event::{Event, EventKind};
 
-/// The hook's name in git, and its subcommand's under `hook`.
+string_enum! {
+    /// Each git hook the program provides and installs.
+    pub enum HookKind {
+        ReferenceTransaction => "reference-transaction",
+        PostCheckout => "post-checkout",
+        PostRewrite => "post-rewrite",
+    }
+}
+
+/// The `reference-transaction` hook's name in git, and its subcommand's under `hook`.
 pub const HOOK: &str = "reference-transaction";
 
 /// A write to the log, and so each line in it, its newline included, is
@@ -205,6 +219,104 @@ pub fn writes(lines: &[String]) -> Vec<String> {
             }
             writes
         })
+}
+
+/// Parses `gitdir: <path>` from a worktree's `.git` file.
+pub fn parse_gitdir(bytes: &[u8]) -> Option<PathBuf> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let line = text.lines().next()?;
+    let target = line.strip_prefix("gitdir:")?.trim();
+    (!target.is_empty()).then(|| PathBuf::from(target))
+}
+
+/// Parses the branch name from a worktree's `HEAD` file (`ref: refs/heads/<branch>`),
+/// returning `None` for a detached `HEAD` or any other target.
+pub fn parse_head_branch(bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let line = text.lines().next()?.trim();
+    let branch = line.strip_prefix("ref: refs/heads/")?;
+    (!branch.is_empty()).then(|| branch.to_owned())
+}
+
+/// Builds the JSON log line for `post-checkout`: a `worktree-add` event when
+/// `old` is all zeros in a linked worktree, else a `checkout` event.
+#[allow(clippy::too_many_arguments)]
+pub fn checkout_line(
+    old: &str,
+    new: &str,
+    flag: &str,
+    worktree: &Path,
+    linked: bool,
+    branch: Option<String>,
+    time: Timestamp,
+    pid: u32,
+) -> Result<String, String> {
+    let old = Oid::from_hex(old).ok_or_else(|| format!("invalid old object name: {old:?}"))?;
+    let new = Oid::from_hex(new).ok_or_else(|| format!("invalid new object name: {new:?}"))?;
+    let kind = match old.is_null() && linked {
+        true => EventKind::WorktreeAdd {
+            worktree: worktree.to_path_buf(),
+            branch,
+            new,
+        },
+        false => EventKind::Checkout {
+            worktree: worktree.to_path_buf(),
+            old,
+            new,
+            flag: flag.to_owned(),
+            branch,
+        },
+    };
+    let event = Event { time, pid, kind };
+    serde_json::to_string(&event)
+        .map(|mut json| {
+            json.push('\n');
+            json
+        })
+        .map_err(|error| format!("JSON: {error}"))
+}
+
+/// What one `post-rewrite` hook run produces from git's `<old> <new> [extra]`
+/// input lines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rewritten {
+    pub lines: Vec<String>,
+    pub malformed: usize,
+}
+
+/// Builds one `rewrite` JSON log line per valid `<old> <new>` pair in `input`.
+pub fn rewrite_lines(cause: &str, input: &str, time: Timestamp, pid: u32) -> Rewritten {
+    input.lines().filter(|line| !line.trim().is_empty()).fold(
+        Rewritten {
+            lines: Vec::new(),
+            malformed: 0,
+        },
+        |mut acc, raw| {
+            let mut words = raw.split_whitespace();
+            match (
+                words.next().and_then(Oid::from_hex),
+                words.next().and_then(Oid::from_hex),
+            ) {
+                (Some(old), Some(new)) => {
+                    let event = Event {
+                        time,
+                        pid,
+                        kind: EventKind::Rewrite {
+                            cause: cause.to_owned(),
+                            old,
+                            new,
+                        },
+                    };
+                    match serde_json::to_string(&event) {
+                        Ok(json) => acc.lines.push(format!("{json}\n")),
+                        Err(_) => acc.malformed += 1,
+                    }
+                }
+                _ => acc.malformed += 1,
+            }
+            acc
+        },
+    )
 }
 
 #[cfg(test)]

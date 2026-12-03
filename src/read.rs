@@ -108,6 +108,35 @@ pub fn repository(
     })
 }
 
+/// What `hook install` and `hook uninstall` read from the repository's git
+/// config and refs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HookConfig {
+    /// Raw `core.hooksPath` from git config, if configured.
+    pub hooks_path: Option<String>,
+    /// The default branch's remote-tracking ref (e.g. `refs/remotes/origin/main`),
+    /// if a default branch is known.
+    pub default_ref: Option<String>,
+}
+
+/// Reads `core.hooksPath` and the default branch ref for the repository whose
+/// common git directory is `common_dir`.
+pub fn hook_config(
+    common_dir: &Path,
+    named: &[(DefaultSource, String)],
+) -> Result<HookConfig, Failure> {
+    let repository = open(common_dir)?;
+    let hooks_path = repository
+        .config_snapshot()
+        .string("core.hooksPath")
+        .map(|value| value.to_string());
+    let default_ref = default_branch(&repository, named)?.map(|found| found.reference);
+    Ok(HookConfig {
+        hooks_path,
+        default_ref,
+    })
+}
+
 /// `worktreeManager.*` from the git config of the repository whose common
 /// git directory is `common_dir`.
 pub fn settings(common_dir: &Path) -> Result<Settings, Failure> {

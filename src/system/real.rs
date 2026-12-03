@@ -3,7 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -259,6 +259,7 @@ impl System for Real {
                     .modified()
                     .ok()
                     .and_then(|at| Timestamp::try_from(at).ok()),
+                executable: meta.mode() & 0o111 != 0,
             })),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(unreadable(&error, path)),
@@ -359,6 +360,17 @@ impl System for Real {
     fn write_file(&mut self, path: &Path, bytes: &[u8]) -> Result<(), Failure> {
         make_parent(path)?;
         fs::write(path, bytes).map_err(|error| step_failed(&error, path))
+    }
+
+    fn write_executable(&mut self, path: &Path, bytes: &[u8]) -> Result<(), Failure> {
+        self.write_file(path, bytes)?;
+        // u=rwx,go=rx
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+            .map_err(|error| step_failed(&error, path))
+    }
+
+    fn create_dir(&mut self, path: &Path) -> Result<(), Failure> {
+        fs::create_dir_all(path).map_err(|error| step_failed(&error, path))
     }
 
     fn copy_new(&mut self, from: &Path, to: &Path) -> Result<(), Failure> {

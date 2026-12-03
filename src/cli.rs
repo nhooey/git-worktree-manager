@@ -59,7 +59,7 @@ pub enum Command {
     /// Print the facts the plan is made from, for debugging; its shape may move
     Facts(commands::facts::Args),
     /// git's hooks
-    #[command(subcommand)]
+    #[command(subcommand, alias = "hooks")]
     Hook(commands::hook::Command),
 }
 
@@ -81,7 +81,11 @@ impl Command {
             Self::Disk(_) => CommandName::Disk,
             Self::Rules(_) => CommandName::Rules,
             Self::Facts(_) => CommandName::Facts,
-            Self::Hook(_) => CommandName::Hook,
+            Self::Hook(commands::hook::Command::ReferenceTransaction(_)) => CommandName::Hook,
+            Self::Hook(commands::hook::Command::PostCheckout(_)) => CommandName::HookPostCheckout,
+            Self::Hook(commands::hook::Command::PostRewrite(_)) => CommandName::HookPostRewrite,
+            Self::Hook(commands::hook::Command::Install(_)) => CommandName::HookInstall,
+            Self::Hook(commands::hook::Command::Uninstall(_)) => CommandName::HookUninstall,
         }
     }
 
@@ -91,6 +95,8 @@ impl Command {
         let format = match self {
             Self::Status(args) => return args.format.format == ReportFormat::Json,
             Self::Sweep(args) => return args.format.format == ReportFormat::Json,
+            Self::Hook(commands::hook::Command::Install(args)) => &args.format,
+            Self::Hook(commands::hook::Command::Uninstall(args)) => &args.format,
             Self::Hook(_) => return false,
             Self::Finish(args) => &args.format,
             Self::Archive(Archive::Write(args)) => &args.format,
