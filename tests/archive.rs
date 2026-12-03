@@ -12,6 +12,7 @@ use git_worktree_manager::archive::{self, owner_readme, root_readme};
 use git_worktree_manager::backup;
 use git_worktree_manager::model::Oid;
 use git_worktree_manager::model::facts::RefFacts;
+use git_worktree_manager::names::{self, EVENTS_FILE};
 use git_worktree_manager::system::Real;
 use sandbox::{Sandbox, join, read, real, utime};
 use serde_json::Value;
@@ -656,4 +657,182 @@ fn test_the_readmes_and_a_second_run_rewrites_none() {
         .map(|r| fs::metadata(r).and_then(|m| m.modified()).expect("a time"))
         .collect();
     assert_eq!(after, before);
+}
+
+#[test]
+fn test_explicit_commit_and_ref_write_idempotent_rerun_and_json_output() {
+    let s = Sandbox::new();
+    let repo = s.cloned();
+    let tip = branch(&s, &repo, "fix", "fix.txt");
+    let backup = cloned_backup(&s);
+    let reference = "refs/archive/fix/2026-11-19-rewrite";
+
+    let written = s.run_json(
+        &[
+            "archive",
+            "write",
+            "--commit",
+            &tip,
+            "--ref",
+            reference,
+            "--reason",
+            "pr rewrite",
+        ],
+        Some(&repo),
+        0,
+    );
+    assert_eq!(written["command"], "archive write");
+    assert_eq!(written["repositories"][0]["path"], repo.as_str());
+    let part = &written["repositories"][0]["backup"];
+    assert_eq!(part["path"], backup.as_str());
+    assert_eq!(
+        (&part["archived"], &part["verified"], &part["failed"]),
+        (&1.into(), &1.into(), &0.into())
+    );
+    assert_eq!(compares(&written)[0]["ref"], reference);
+    assert_eq!(compares(&written)[0]["oid"], tip.as_str());
+    assert_eq!(compares(&written)[0]["ok"], true);
+    assert_eq!(archives(&s, &backup)[reference], tip);
+
+    // The reason is recorded in the repository's events.jsonl log.
+    let state = names::state_dir(&s.environment(), Path::new(&real(&join(&repo, ".git"))))
+        .expect("a state folder");
+    let events: Vec<Value> = read(&state.join(EVENTS_FILE).to_string_lossy())
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("an event"))
+        .collect();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["event"], "archived");
+    assert_eq!(events[0]["branch"], "fix");
+    assert_eq!(events[0]["tip"], tip.as_str());
+    assert_eq!(events[0]["ref"], reference);
+    assert_eq!(events[0]["reason"], "pr rewrite");
+
+    // Verify and list both include the custom ref with its SHA and status.
+    let verified = s.run_json(&["archive", "verify"], Some(&repo), 0);
+    assert_eq!(verified["repositories"][0]["path"], repo.as_str());
+    assert_eq!(compares(&verified)[0]["ref"], reference);
+    assert_eq!(compares(&verified)[0]["oid"], tip.as_str());
+    assert_eq!(compares(&verified)[0]["ok"], true);
+
+    let listed = s.run_json(&["archive", "list", "fix"], Some(&repo), 0);
+    assert_eq!(listed["backup"], backup.as_str());
+    assert_eq!(listed["archives"][0]["ref"], reference);
+    assert_eq!(listed["archives"][0]["oid"], tip.as_str());
+
+    // Idempotent rerun with the same commit and ref succeeds without rewriting.
+    let rerun = s.run_json(
+        &["archive", "write", "--commit", &tip, "--ref", reference],
+        Some(&repo),
+        0,
+    );
+    let rerun_part = &rerun["repositories"][0]["backup"];
+    assert_eq!(
+        (
+            &rerun_part["archived"],
+            &rerun_part["verified"],
+            &rerun_part["failed"]
+        ),
+        (&0.into(), &1.into(), &0.into())
+    );
+    assert_eq!(compares(&rerun)[0]["ref"], reference);
+    assert_eq!(compares(&rerun)[0]["oid"], tip.as_str());
+    assert_eq!(compares(&rerun)[0]["ok"], true);
+    assert_eq!(rerun["backup_note"], Value::Null);
+
+    let rerun_text = s.run(
+        &["archive", "write", "--commit", &tip, "--ref", reference],
+        Some(&repo),
+        &[],
+    );
+    assert_eq!((rerun_text.code, rerun_text.stderr.as_str()), (0, ""));
+    assert_eq!(
+        rerun_text.stdout,
+        format!(
+            "already archived {reference} at {} in {backup}\n",
+            &tip[..12]
+        )
+    );
+}
+
+#[test]
+fn test_conflicting_explicit_ref_is_refused_without_overwriting() {
+    let s = Sandbox::new();
+    let repo = s.repo(&[]);
+    let first = branch(&s, &repo, "one", "one.txt");
+    let second = branch(&s, &repo, "two", "two.txt");
+    let backup = join(&root(&s), "local/repo.git");
+    let reference = "refs/archive/fix/2026-11-19-close";
+
+    s.run_json(
+        &["archive", "write", "--commit", &first, "--ref", reference],
+        Some(&repo),
+        0,
+    );
+
+    for extra in [&[][..], &["--dry-run"][..]] {
+        let mut args = vec!["archive", "write", "--commit", &second, "--ref", reference];
+        args.extend_from_slice(extra);
+        let refused = s.run_json(&args, Some(&repo), 1);
+        assert_eq!(refused["command"], "archive write");
+        assert_eq!(refused["error"]["code"], "step-failed");
+        let detail = refused["error"]["detail"].as_str().expect("a detail");
+        assert!(detail.contains(reference), "{detail}");
+        assert!(detail.contains(&first), "{detail}");
+        assert!(detail.contains(&second), "{detail}");
+        assert_eq!(archives(&s, &backup)[reference], first);
+    }
+}
+
+#[test]
+fn test_explicit_ref_with_branch_commit_without_ref_and_invalid_refs() {
+    let s = Sandbox::new();
+    let repo = s.repo(&[]);
+    let tip = branch(&s, &repo, "fix", "fix.txt");
+    let backup = join(&root(&s), "local/repo.git");
+
+    // Branch target with explicit --ref.
+    let reference = "refs/archive/fix/2026-11-19-close";
+    let written = s.run_json(
+        &["archive", "write", "fix", "--ref", reference],
+        Some(&repo),
+        0,
+    );
+    assert_eq!(compares(&written)[0]["ref"], reference);
+    assert_eq!(compares(&written)[0]["oid"], tip.as_str());
+    assert_eq!(compares(&written)[0]["ok"], true);
+    assert_eq!(archives(&s, &backup)[reference], tip);
+
+    // Explicit --commit without --ref uses an auto-generated ref under refs/archive/commit/<short>/.
+    let auto = s.run_json(&["archive", "write", "--commit", &tip], Some(&repo), 0);
+    let auto_ref = compares(&auto)[0]["ref"].as_str().expect("a ref");
+    assert!(
+        auto_ref.starts_with(&format!("refs/archive/commit/{}/", &tip[..12])),
+        "{auto_ref}"
+    );
+    assert_eq!(compares(&auto)[0]["oid"], tip.as_str());
+    assert_eq!(compares(&auto)[0]["ok"], true);
+
+    // --ref outside refs/archive/ is refused.
+    let bad_ns = s.run_json(
+        &[
+            "archive",
+            "write",
+            "--commit",
+            &tip,
+            "--ref",
+            "refs/heads/fix",
+        ],
+        Some(&repo),
+        1,
+    );
+    assert_eq!(bad_ns["error"]["code"], "step-failed");
+
+    // --ref with neither --commit nor a branch is refused.
+    let missing_target = s.run_json(
+        &["archive", "write", "--ref", "refs/archive/fix/empty"],
+        Some(&repo),
+        1,
+    );
+    assert_eq!(missing_target["error"]["code"], "step-failed");
 }

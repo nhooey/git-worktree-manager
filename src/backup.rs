@@ -66,6 +66,18 @@ pub fn archive_ref(branch: &str, time: Timestamp) -> String {
     )
 }
 
+/// The branch part of an archive ref: for `refs/archive/<branch>/<tail>` it
+/// returns `<branch>`; for `refs/archive/<name>` with no second slash it
+/// returns `<name>`. None outside `refs/archive/`.
+pub fn archive_branch(reference: &str) -> Option<&str> {
+    let rest = reference.strip_prefix(ARCHIVE_PREFIX)?;
+    let branch = match rest.rsplit_once('/') {
+        Some((branch, _)) => branch,
+        None => rest,
+    };
+    (!branch.is_empty()).then_some(branch)
+}
+
 /// The branch and time an archive ref's name holds, past any `-2` suffix;
 /// None for a name [`archive_ref`] didn't make.
 pub fn parse_archive_ref(reference: &str) -> Option<(String, Timestamp)> {
@@ -254,8 +266,24 @@ fn archive_refs(path: &Path) -> Result<Vec<ArchiveFacts>, Failure> {
         .map(|reference| {
             let mut reference = reference.map_err(|e| failed(&e))?;
             let name = reference.name().as_bstr().to_string();
-            let oid = reference.peel_to_id().map_err(|e| failed(&e))?.detach();
-            Ok(parse_archive_ref(&name).map(|(branch, time)| ArchiveFacts {
+            let id = reference.peel_to_id().map_err(|e| failed(&e))?;
+            let oid = id.detach();
+            let parsed = parse_archive_ref(&name).or_else(|| {
+                let branch = archive_branch(&name)?.to_owned();
+                let time = id
+                    .object()
+                    .ok()
+                    .and_then(|object| object.peel_to_commit().ok())
+                    .and_then(|commit| {
+                        commit
+                            .committer()
+                            .ok()
+                            .and_then(|sig| Timestamp::from_second(sig.seconds()).ok())
+                    })
+                    .unwrap_or(Timestamp::UNIX_EPOCH);
+                Some((branch, time))
+            });
+            Ok(parsed.map(|(branch, time)| ArchiveFacts {
                 reference: name,
                 branch,
                 time,

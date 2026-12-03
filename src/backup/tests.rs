@@ -69,6 +69,21 @@ fn test_archive_refs() {
 }
 
 #[test]
+fn test_archive_branch() {
+    assert_eq!(
+        archive_branch("refs/archive/a/b/2026-11-18T091200Z"),
+        Some("a/b")
+    );
+    assert_eq!(
+        archive_branch("refs/archive/fix/2026-11-19-rewrite"),
+        Some("fix")
+    );
+    assert_eq!(archive_branch("refs/archive/custom"), Some("custom"));
+    assert_eq!(archive_branch("refs/archive/"), None);
+    assert_eq!(archive_branch("refs/heads/fix"), None);
+}
+
+#[test]
 fn test_archive_refs_are_unique() {
     assert_eq!(
         unique_refs(&["r", "r", "s"], &BTreeSet::from(["s".to_owned()])),

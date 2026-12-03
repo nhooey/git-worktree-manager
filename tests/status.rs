@@ -158,11 +158,9 @@ fn test_a_missing_folder_is_pruned_after_its_detached_head_is_archived() {
     );
     assert_eq!(gone["branch"], Value::Null);
     assert_eq!(gone["archive"]["state"], "planned");
+    let prefix = "refs/archive/detached-head/gone/";
     let reference = gone["archive"]["ref"].as_str().expect("an archive ref");
-    assert!(
-        reference.starts_with("refs/archive/detached-head/gone/"),
-        "{reference}"
-    );
+    assert!(reference.starts_with(prefix), "{reference}");
     assert_eq!(repository["totals"]["archives.planned"], 1);
     for format in ["text", "markdown"] {
         let ran = s.run(
@@ -171,7 +169,27 @@ fn test_a_missing_folder_is_pruned_after_its_detached_head_is_archived() {
             &[],
         );
         assert_eq!(ran.code, 0, "{}", ran.stderr);
-        assert!(ran.stdout.contains(reference), "{format}: {}", ran.stdout);
+        let found = ran
+            .stdout
+            .find(prefix)
+            .map(|start| {
+                let tail = &ran.stdout[start..];
+                let end = tail
+                    .find(|c: char| c.is_whitespace() || c == '`')
+                    .unwrap_or(tail.len());
+                &tail[..end]
+            })
+            .unwrap_or_else(|| panic!("{format} missing {prefix}: {}", ran.stdout));
+        assert!(
+            git_worktree_manager::backup::parse_archive_ref(found)
+                .is_some_and(|(branch, _)| branch == "detached-head/gone"),
+            "{format}: {found}"
+        );
+        let expected = match format {
+            "markdown" => format!("archive `{found}` planned"),
+            _ => format!("archive {found} planned"),
+        };
+        assert!(ran.stdout.contains(&expected), "{format}: {}", ran.stdout);
     }
 }
 
