@@ -106,7 +106,10 @@ git-worktree-manager archive list [OPTIONS] [branch]
 git-worktree-manager archive restore [OPTIONS] <branch>
 ```
 
-- **`write [branch]...`:** archives the branches named, or every unmerged branch whose tip the backup lacks. With no branch it is the one-time archive of everything, run by name before a first cleanup. Takes `--dry-run`, `--repository`, `--repositories`, `--root`, `--default-branch` and `--format text|json`.
+- **`write [branch]...`:** archives the branches named, an explicit commit, or every unmerged branch whose tip the backup lacks. With no branch it is the one-time archive of everything, run by name before a first cleanup. Takes `--commit <commit>`, `--ref <ref>`, `--reason <text>`, `--dry-run`, `--repository`, `--repositories`, `--root`, `--default-branch` and `--format text|json`.
+  - `--commit <commit>` archives that commit (SHA or revision) rather than scanning branches; `--ref <ref>` writes to that exact ref under `refs/archive/`. Both conflict with `--repositories`.
+  - When `--ref` already exists in the backup pointing at the same commit, `write` accepts it idempotently and verifies it without pushing again; when it points at a different commit, `write` refuses with exit status 1 and changes nothing.
+  - `--reason <text>` records why the archive was written in the repository's `events.jsonl` log.
 - **`verify`:** runs the compare pass over every archive in the backup. Takes `--repository`, `--repositories`, `--root` and `--format text|json`.
 - **`list [branch]`:** lists the backup's archives, newest first, or only this branch's. Takes `--repository` and `--format text|json`.
 - **`restore <branch>`:** recreates the branch from its newest archive. It only creates a branch, and fails on one that exists. Takes `--at <time>`, `--dry-run`, `--repository` and `--format text|json`.

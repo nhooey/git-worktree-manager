@@ -673,3 +673,49 @@ fn test_root_of_a_backup() {
         Some(PathBuf::from("/h/backups/git-archive").as_path())
     );
 }
+
+#[test]
+fn test_plan_explicit_writes_accepts_idempotently_or_refuses_conflict() {
+    let reference = "refs/archive/fix/2026-11-19-rewrite";
+    assert_eq!(
+        plan_explicit(reference.to_owned(), oid('a'), None),
+        ExplicitTarget::Write(to_write(reference, oid('a')))
+    );
+    assert_eq!(
+        plan_explicit(reference.to_owned(), oid('a'), Some(oid('a'))),
+        ExplicitTarget::AlreadyArchived(to_write(reference, oid('a')))
+    );
+    assert_eq!(
+        plan_explicit(reference.to_owned(), oid('b'), Some(oid('a'))),
+        ExplicitTarget::Conflict {
+            reference: reference.to_owned(),
+            wanted: oid('b'),
+            existing: oid('a'),
+        }
+    );
+}
+
+#[test]
+fn test_validate_archive_ref() {
+    assert!(validate_archive_ref("refs/archive/fix/2026-11-19-rewrite").is_ok());
+    assert!(validate_archive_ref("refs/archive/fix/2026-11-19T091200Z").is_ok());
+    assert!(validate_archive_ref("refs/heads/fix").is_err());
+    assert!(validate_archive_ref("refs/archive/").is_err());
+    assert!(validate_archive_ref("refs/archive/fix/..bad").is_err());
+}
+
+#[test]
+fn test_write_and_compare_with_existing_compares_without_pushing() {
+    let (mut system, archives) = backup_system(&[]);
+    let report = write_and_compare_with_existing(
+        &mut system,
+        Path::new(GIT_DIR),
+        Path::new(BACKUP),
+        &[],
+        &archives[..1],
+    );
+    assert_eq!((report.archived, report.verified, report.failed), (0, 1, 0));
+    assert_eq!(report.compares[0].reference, archives[0].name);
+    assert!(report.compares[0].ok);
+    assert_eq!(system.acts, []);
+}

@@ -45,6 +45,58 @@ pub fn unarchived(facts: &RepositoryFacts) -> Vec<(String, Oid)> {
         .collect()
 }
 
+/// What an explicit archive target needs when compared against the
+/// backup's current ref, if any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExplicitTarget {
+    /// The ref does not exist yet: push it, then compare.
+    Write(RefFacts),
+    /// The ref already points at the same commit: skip push, compare.
+    AlreadyArchived(RefFacts),
+    /// The ref already points at a different commit: refuse.
+    Conflict {
+        reference: String,
+        wanted: Oid,
+        existing: Oid,
+    },
+}
+
+/// Validates an explicit `--ref` name: it must be a valid git ref under
+/// `refs/archive/`.
+pub fn validate_archive_ref(reference: &str) -> Result<(), Failure> {
+    if !reference.starts_with(backup::ARCHIVE_PREFIX)
+        || reference.len() == backup::ARCHIVE_PREFIX.len()
+    {
+        return Err(Failure::step_failed(format!(
+            "--ref {reference}: must start with {}",
+            backup::ARCHIVE_PREFIX
+        )));
+    }
+    gix::validate::reference::name(gix::bstr::BStr::new(reference))
+        .map(|_| ())
+        .map_err(|error| Failure::step_failed(format!("--ref {reference}: {error}")))
+}
+
+/// Decides whether writing `wanted` at `reference` should push, accept
+/// idempotently, or refuse because `existing` holds a different commit.
+pub fn plan_explicit(reference: String, wanted: Oid, existing: Option<Oid>) -> ExplicitTarget {
+    match existing {
+        None => ExplicitTarget::Write(RefFacts {
+            name: reference,
+            oid: wanted,
+        }),
+        Some(current) if current == wanted => ExplicitTarget::AlreadyArchived(RefFacts {
+            name: reference,
+            oid: wanted,
+        }),
+        Some(current) => ExplicitTarget::Conflict {
+            reference,
+            wanted,
+            existing: current,
+        },
+    }
+}
+
 /// An archive ref at `now` for each branch, at its tip, none of them a name
 /// `existing` holds.
 pub fn references(
@@ -380,6 +432,33 @@ pub fn write_and_compare(
             compare(system, backup, archives),
         ),
         Err(failure) => backup_report(backup, 0, unwritten(archives, &failure)),
+    }
+}
+
+/// Writes `archives` into the backup and compares both what was written and
+/// `already_archived`, which need no push.
+pub fn write_and_compare_with_existing(
+    system: &mut impl System,
+    git_dir: &Path,
+    backup: &Path,
+    archives: &[RefFacts],
+    already_archived: &[RefFacts],
+) -> BackupReport {
+    match (archives.is_empty(), already_archived.is_empty()) {
+        (true, true) => backup_report(backup, 0, Vec::new()),
+        (true, false) => backup_report(backup, 0, compare(system, backup, already_archived)),
+        (false, true) => write_and_compare(system, git_dir, backup, archives),
+        (false, false) => match write(system, git_dir, backup, archives) {
+            Ok(()) => {
+                let all: Vec<RefFacts> = archives
+                    .iter()
+                    .chain(already_archived.iter())
+                    .cloned()
+                    .collect();
+                backup_report(backup, archives.len() as u64, compare(system, backup, &all))
+            }
+            Err(failure) => backup_report(backup, 0, unwritten(archives, &failure)),
+        },
     }
 }
 

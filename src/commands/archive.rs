@@ -6,16 +6,17 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use serde::Serialize;
 
-use crate::archive::{self, At};
+use crate::archive::{self, At, ExplicitTarget};
 use crate::backup;
 use crate::cli::{DefaultBranchArg, DryRunArg, Format, FormatArg, RepositoriesArg, RepositoryArg};
 use crate::commands::{Status, print_json};
 use crate::locate;
+use crate::model::event::{Event, EventKind};
 use crate::model::facts::{ArchiveFacts, RefFacts};
 use crate::model::ids::{CommandName, OutcomeKind, ProblemCode};
 use crate::model::report::{BackupReport, DefaultRef, Report, RepositoryReport, SCHEMA, Totals};
 use crate::model::{Note, Oid};
-use crate::names;
+use crate::names::{self, EVENTS_FILE};
 use crate::read;
 use crate::system::{Failure, System};
 use crate::targets::{self, Source, Target};
@@ -40,6 +41,15 @@ pub struct WriteArgs {
     /// The branches (default: every unmerged branch whose tip the backup lacks)
     #[arg(value_name = "branch")]
     pub branches: Vec<String>,
+    /// Archive this explicit commit (SHA or revision)
+    #[arg(long, value_name = "commit", conflicts_with = "repositories")]
+    pub commit: Option<String>,
+    /// Write to this exact archive ref under refs/archive/
+    #[arg(long = "ref", value_name = "ref", conflicts_with = "repositories")]
+    pub reference: Option<String>,
+    /// Why the archive is written, logged with the archive
+    #[arg(long, value_name = "text")]
+    pub reason: Option<String>,
     #[command(flatten)]
     pub dry_run: DryRunArg,
     #[command(flatten)]
@@ -188,6 +198,88 @@ fn tip(common_dir: &Path, branch: &str) -> Result<Option<Oid>, Failure> {
         .map_err(|e| failed(&e))
 }
 
+/// Resolves `spec` to a commit oid in `common_dir`.
+fn resolve_commit(common_dir: &Path, spec: &str) -> Result<Oid, Failure> {
+    let failed = gix_failure(common_dir);
+    let repository = locate::open(common_dir).map_err(|e| failed(&e))?;
+    let id = repository.rev_parse_single(spec).map_err(|_| {
+        Failure::step_failed(format!("no commit {spec} in {}", common_dir.display()))
+    })?;
+    let commit = id
+        .object()
+        .map_err(|e| failed(&e))?
+        .peel_to_commit()
+        .map_err(|_| {
+            Failure::step_failed(format!(
+                "{spec} is not a commit in {}",
+                common_dir.display()
+            ))
+        })?;
+    Ok(Oid(commit.id().detach()))
+}
+
+/// The oid `reference` currently points to in `backup`, or None when the
+/// backup or ref does not exist yet.
+fn existing_ref(
+    system: &impl System,
+    backup: &Path,
+    reference: &str,
+) -> Result<Option<Oid>, Failure> {
+    if system.metadata(backup)?.is_none() {
+        return Ok(None);
+    }
+    let failed = gix_failure(backup);
+    let repository = locate::open(backup).map_err(|e| failed(&e))?;
+    let found = repository
+        .try_find_reference(reference)
+        .map_err(|e| failed(&e))?;
+    found
+        .map(|mut r| r.peel_to_id().map(|id| Oid(id.detach())))
+        .transpose()
+        .map_err(|e| failed(&e))
+}
+
+/// Appends an `archived` event for each archive written to the repository's
+/// log; a failure to log warns on standard error and stops nothing.
+fn log_archives(
+    system: &mut impl System,
+    common_dir: &Path,
+    archives: &[RefFacts],
+    reason: Option<&str>,
+) {
+    let Some(state) = names::state_dir(system.environment(), common_dir) else {
+        return;
+    };
+    let log = state.join(EVENTS_FILE);
+    let (time, pid) = (system.now(), system.pid());
+    let lines: Vec<String> = archives
+        .iter()
+        .filter_map(|a| {
+            let branch = backup::archive_branch(&a.name)
+                .unwrap_or(&a.name)
+                .to_owned();
+            let event = Event {
+                time,
+                pid,
+                kind: EventKind::Archived {
+                    branch,
+                    tip: a.oid,
+                    reference: a.name.clone(),
+                    reason: reason.map(str::to_owned),
+                },
+            };
+            serde_json::to_string(&event).ok().map(|line| line + "\n")
+        })
+        .collect();
+    let failed: Vec<Failure> = lines
+        .iter()
+        .filter_map(|line| system.append(&log, line.as_bytes()).err())
+        .collect();
+    failed
+        .iter()
+        .for_each(|failure| system.warn(&format!("could not log archive: {failure}")));
+}
+
 /// Whether a worktree has `branch` checked out, made or not yet.
 fn checked_out(common_dir: &Path, branch: &str) -> Result<bool, Failure> {
     let failed = gix_failure(common_dir);
@@ -291,10 +383,11 @@ pub fn text(report: &Report) -> String {
         let compares = repository.backup.iter().flat_map(|backup| {
             backup.compares.iter().map(|c| {
                 let at = format!("{} at {}", c.reference, archive::short(c.oid));
-                match (c.ok, report.command) {
-                    (true, CommandName::ArchiveVerify) => format!("verified {at}"),
-                    (true, _) => format!("archived {at} in {}", backup.path.display()),
-                    (false, _) => format!("failed {at}: {}", c.detail.as_deref().unwrap_or("")),
+                match (c.ok, report.command, backup.archived) {
+                    (true, CommandName::ArchiveVerify, _) => format!("verified {at}"),
+                    (true, _, 0) => format!("already archived {at} in {}", backup.path.display()),
+                    (true, _, _) => format!("archived {at} in {}", backup.path.display()),
+                    (false, _, _) => format!("failed {at}: {}", c.detail.as_deref().unwrap_or("")),
                 }
             })
         });
@@ -322,21 +415,95 @@ struct ToWrite {
     backup: PathBuf,
     default: Option<DefaultRef>,
     archives: Vec<RefFacts>,
+    already_archived: Vec<RefFacts>,
 }
 
-/// What `archive write` will write in the clone at `target`: the branches
-/// named, or with none every unmerged branch the backup lacks. Fails when
-/// a branch named isn't there, before anything is written anywhere, and
-/// outside a repository no manifest named.
+/// What `archive write` will write in the clone at `target`: an explicit
+/// `--commit` / `--ref` target, the branches named, or with none every
+/// unmerged branch the backup lacks. Fails when a named branch or commit
+/// isn't there, or when an explicit `--ref` already points to a different
+/// commit, before anything is written anywhere.
 fn to_write(
     system: &impl System,
     target: &Target,
-    branches: &[String],
+    args: &WriteArgs,
     manifest: bool,
     now: Timestamp,
 ) -> Result<Result<ToWrite, Note<ProblemCode>>, Failure> {
     let found = |failure| crate::report::read_problem(failure, manifest).map(Err);
-    if branches.is_empty() {
+    if args.commit.is_some() || args.reference.is_some() {
+        if args.branches.len() > 1 {
+            return Err(Failure::step_failed(
+                "--commit and --ref accept at most one branch",
+            ));
+        }
+        if args.commit.is_none() && args.branches.is_empty() {
+            return Err(Failure::step_failed("--ref requires --commit or a branch"));
+        }
+        if let Some(ref_name) = args.reference.as_deref() {
+            archive::validate_archive_ref(ref_name)?;
+        }
+        let opened = match open(system, target) {
+            Ok(opened) => opened,
+            Err(failure) => return found(failure),
+        };
+        let oid = match args.commit.as_deref() {
+            Some(spec) => resolve_commit(&opened.common_dir, spec)?,
+            None => {
+                let branch = &args.branches[0];
+                tip(&opened.common_dir, branch)?.ok_or_else(|| {
+                    Failure::step_failed(format!(
+                        "no local branch {branch} in {}",
+                        target.path.display()
+                    ))
+                })?
+            }
+        };
+        let (archives, already_archived) = match args.reference.as_deref() {
+            Some(ref_name) => {
+                let existing = match existing_ref(system, &opened.backup, ref_name) {
+                    Ok(existing) => existing,
+                    Err(failure) => return found(failure),
+                };
+                match archive::plan_explicit(ref_name.to_owned(), oid, existing) {
+                    ExplicitTarget::Write(ref_facts) => (vec![ref_facts], Vec::new()),
+                    ExplicitTarget::AlreadyArchived(ref_facts) => (Vec::new(), vec![ref_facts]),
+                    ExplicitTarget::Conflict {
+                        reference,
+                        wanted,
+                        existing,
+                    } => {
+                        return Err(Failure::step_failed(format!(
+                            "{reference} already points to {existing}, not {wanted}"
+                        )));
+                    }
+                }
+            }
+            None => {
+                let existing = match archives_in(system, &opened.backup) {
+                    Ok(existing) => existing,
+                    Err(failure) => return found(failure),
+                };
+                let label = args
+                    .branches
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| format!("commit/{}", archive::short(oid)));
+                (
+                    archive::references(&[(label, oid)], &existing, now),
+                    Vec::new(),
+                )
+            }
+        };
+        return Ok(Ok(ToWrite {
+            archives,
+            already_archived,
+            default: None,
+            common_dir: opened.common_dir,
+            backup: opened.backup,
+        }));
+    }
+    if args.branches.is_empty() {
         return match read::repository(system, target, false) {
             Ok(facts) => Ok(Ok(ToWrite {
                 archives: archive::references(
@@ -344,6 +511,7 @@ fn to_write(
                     &facts.backup.archives,
                     now,
                 ),
+                already_archived: Vec::new(),
                 default: facts.default.map(|d| DefaultRef {
                     branch: d.branch,
                     reference: d.reference,
@@ -359,10 +527,11 @@ fn to_write(
         Ok(opened) => opened,
         Err(failure) => return found(failure),
     };
-    let named: Vec<&String> = branches
+    let named: Vec<&String> = args
+        .branches
         .iter()
         .enumerate()
-        .filter(|(i, b)| !branches[..*i].contains(b))
+        .filter(|(i, b)| !args.branches[..*i].contains(b))
         .map(|(_, b)| b)
         .collect();
     let tips: Vec<(String, Oid)> = named
@@ -384,6 +553,7 @@ fn to_write(
     };
     Ok(Ok(ToWrite {
         archives: archive::references(&tips, &existing, now),
+        already_archived: Vec::new(),
         default: None,
         common_dir: opened.common_dir,
         backup: opened.backup,
@@ -403,7 +573,7 @@ fn write(args: &WriteArgs, system: &mut impl System) -> Result<Status, Failure> 
     let chosen = targets
         .iter()
         .map(|target| {
-            let chosen = to_write(system, target, &args.branches, manifest, now)?;
+            let chosen = to_write(system, target, args, manifest, now)?;
             Ok((target, chosen))
         })
         .collect::<Result<Vec<_>, Failure>>()?;
@@ -424,12 +594,24 @@ fn write(args: &WriteArgs, system: &mut impl System) -> Result<Status, Failure> 
                     // Nothing is written, so nothing is compared; the note
                     // names what would be.
                     true => archive::backup_report(&chosen.backup, 0, Vec::new()),
-                    false => archive::write_and_compare(
-                        system,
-                        &chosen.common_dir,
-                        &chosen.backup,
-                        &chosen.archives,
-                    ),
+                    false => {
+                        let backup = archive::write_and_compare_with_existing(
+                            system,
+                            &chosen.common_dir,
+                            &chosen.backup,
+                            &chosen.archives,
+                            &chosen.already_archived,
+                        );
+                        if backup.archived > 0 {
+                            log_archives(
+                                system,
+                                &chosen.common_dir,
+                                &chosen.archives,
+                                args.reason.as_deref(),
+                            );
+                        }
+                        backup
+                    }
                 };
                 repository_report(
                     &target.path,
