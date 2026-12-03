@@ -273,7 +273,7 @@ fn test_writes_are_whole_lines_under_the_limit() {
 }
 
 #[test]
-fn test_the_shim_is_three_lines_that_exec_the_program() {
+fn test_the_shim_carries_the_marker_and_execs_the_program() {
     let text = shim(
         std::path::Path::new("/nix/store/x/bin/it's"),
         std::path::Path::new("/state/events.jsonl"),
@@ -282,14 +282,18 @@ fn test_the_shim_is_three_lines_that_exec_the_program() {
     let log = crate::names::Variable::Log.name();
     let default = crate::names::Variable::DefaultRef.name();
     let program = r"'/nix/store/x/bin/it'\''s'";
+    let marker = marker();
     assert_eq!(
         text,
         format!(
             "#!/bin/sh\n\
+             {marker}\n\
              [ \"$1\" = committed ] && [ -x {program} ] || exit 0\n\
              {log}='/state/events.jsonl' {default}='{DEFAULT}' exec {program} hook {HOOK} \"$@\"\n"
         )
     );
+    assert!(is_ours(text.as_bytes()));
+    assert!(!is_ours(b"#!/bin/sh\nlefthook run post-checkout \"$@\"\n"));
 }
 
 #[test]
@@ -312,4 +316,283 @@ fn test_empty_input_does_nothing() {
             malformed: 0
         }
     );
+}
+
+#[test]
+fn test_post_checkout_and_worktree_add_lines() {
+    let checkout = checkout_line(
+        A,
+        B,
+        "1",
+        Path::new("/src/app"),
+        false,
+        Some("feat".to_owned()),
+        time(),
+        42,
+    )
+    .expect("checkout line");
+    assert_eq!(
+        parsed(&checkout),
+        json!({
+            "time": "2026-11-19T09:12:00Z",
+            "pid": 42,
+            "event": "checkout",
+            "worktree": "/src/app",
+            "old": A,
+            "new": B,
+            "flag": "1",
+            "branch": "feat",
+        })
+    );
+    assert!(serde_json::from_str::<Event>(&checkout).is_ok());
+
+    let added = checkout_line(
+        ZERO,
+        B,
+        "1",
+        Path::new("/src/app.worktrees/a\"b\\c"),
+        true,
+        Some("fix".to_owned()),
+        time(),
+        42,
+    )
+    .expect("worktree-add line");
+    assert_eq!(
+        parsed(&added),
+        json!({
+            "time": "2026-11-19T09:12:00Z",
+            "pid": 42,
+            "event": "worktree-add",
+            "worktree": "/src/app.worktrees/a\"b\\c",
+            "branch": "fix",
+            "new": B,
+        })
+    );
+    assert!(serde_json::from_str::<Event>(&added).is_ok());
+
+    // Zero old in the main checkout is a checkout, not a worktree-add.
+    let main_zero = checkout_line(ZERO, B, "1", Path::new("/src/app"), false, None, time(), 42)
+        .expect("main checkout");
+    assert_eq!(parsed(&main_zero)["event"], "checkout");
+    assert_eq!(parsed(&main_zero)["branch"], Value::Null);
+
+    assert!(
+        checkout_line(
+            "not-an-oid",
+            B,
+            "1",
+            Path::new("/src/app"),
+            false,
+            None,
+            time(),
+            42
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn test_parse_gitdir_and_head_branch() {
+    assert_eq!(
+        parse_gitdir(b"gitdir: /src/app/.git/worktrees/fix\n"),
+        Some(PathBuf::from("/src/app/.git/worktrees/fix"))
+    );
+    assert_eq!(
+        parse_gitdir(b"gitdir:   ../.git/worktrees/fix\r\n"),
+        Some(PathBuf::from("../.git/worktrees/fix"))
+    );
+    assert_eq!(parse_gitdir(b"not a gitdir\n"), None);
+    assert_eq!(parse_gitdir(b"gitdir: \n"), None);
+
+    assert_eq!(
+        parse_head_branch(b"ref: refs/heads/feat/a\n"),
+        Some("feat/a".to_owned())
+    );
+    assert_eq!(parse_head_branch(format!("{A}\n").as_bytes()), None);
+    assert_eq!(parse_head_branch(b"ref: refs/tags/v1\n"), None);
+}
+
+#[test]
+fn test_post_rewrite_lines() {
+    let input = format!("{A} {B}\n{B} {A} extra info\n\ngarbage\n{A} nothex\n");
+    let got = rewrite_lines("rebase", &input, time(), 42);
+    assert_eq!(got.malformed, 2);
+    assert_eq!(
+        got.lines
+            .iter()
+            .map(|line| parsed(line))
+            .collect::<Vec<_>>(),
+        [
+            json!({
+                "time": "2026-11-19T09:12:00Z",
+                "pid": 42,
+                "event": "rewrite",
+                "cause": "rebase",
+                "old": A,
+                "new": B,
+            }),
+            json!({
+                "time": "2026-11-19T09:12:00Z",
+                "pid": 42,
+                "event": "rewrite",
+                "cause": "rebase",
+                "old": B,
+                "new": A,
+            }),
+        ]
+    );
+    for line in &got.lines {
+        assert!(serde_json::from_str::<Event>(line).is_ok());
+    }
+}
+
+#[test]
+fn test_shims_for_all_three_hooks() {
+    let program = Path::new("/nix/store/x/bin/git-worktree-manager");
+    let log = Path::new("/state/events.jsonl");
+    for &kind in HookKind::ALL {
+        let text = shim_for(kind, program, log, DEFAULT);
+        assert!(text.starts_with("#!/bin/sh\n"), "{kind}");
+        assert!(is_ours(text.as_bytes()), "{kind}");
+        assert!(
+            text.contains(&format!("hook {}", kind.as_str())),
+            "{kind}: {text}"
+        );
+    }
+}
+
+#[test]
+fn test_install_pure_planning() {
+    use install::{
+        Existing, GcRootAction, InstallAction, UninstallAction, nix_store_path, plan_gc_root,
+        plan_install, plan_uninstall, resolve_hooks_dir,
+    };
+
+    assert_eq!(
+        nix_store_path(Path::new(
+            "/nix/store/abc-git-worktree-manager-0.2.0/bin/git-worktree-manager"
+        )),
+        Some(PathBuf::from("/nix/store/abc-git-worktree-manager-0.2.0"))
+    );
+    assert_eq!(
+        nix_store_path(Path::new("/usr/local/bin/git-worktree-manager")),
+        None
+    );
+    assert_eq!(nix_store_path(Path::new("/nix/store")), None);
+
+    assert_eq!(
+        resolve_hooks_dir(Path::new("/repo/.git"), None, Some(Path::new("/home/u"))),
+        Ok(PathBuf::from("/repo/.git/hooks"))
+    );
+    assert_eq!(
+        resolve_hooks_dir(Path::new("/repo/.git"), Some("/custom/hooks"), None),
+        Ok(PathBuf::from("/custom/hooks"))
+    );
+    assert_eq!(
+        resolve_hooks_dir(
+            Path::new("/repo/.git"),
+            Some("~/my-hooks"),
+            Some(Path::new("/home/u"))
+        ),
+        Ok(PathBuf::from("/home/u/my-hooks"))
+    );
+    assert!(resolve_hooks_dir(Path::new("/repo/.git"), Some(".git/hooks"), None).is_err());
+
+    let desired = shim_for(
+        HookKind::PostCheckout,
+        Path::new("/bin/gwm"),
+        Path::new("/state/events.jsonl"),
+        "",
+    );
+    let path = Path::new("/repo/.git/hooks/post-checkout");
+    assert_eq!(
+        plan_install(path, &desired, &Existing::Missing),
+        InstallAction::Install
+    );
+    assert_eq!(
+        plan_install(
+            path,
+            &desired,
+            &Existing::File {
+                bytes: desired.as_bytes().to_vec(),
+                executable: true,
+            }
+        ),
+        InstallAction::Unchanged
+    );
+    assert_eq!(
+        plan_install(
+            path,
+            &desired,
+            &Existing::File {
+                bytes: desired.as_bytes().to_vec(),
+                executable: false,
+            }
+        ),
+        InstallAction::Update
+    );
+    assert_eq!(
+        plan_install(
+            path,
+            &desired,
+            &Existing::File {
+                bytes: format!("#!/bin/sh\n{}\nold\n", marker()).into_bytes(),
+                executable: true,
+            }
+        ),
+        InstallAction::Update
+    );
+    assert!(matches!(
+        plan_install(
+            path,
+            &desired,
+            &Existing::File {
+                bytes: b"#!/bin/sh\nlefthook run post-checkout\n".to_vec(),
+                executable: true,
+            }
+        ),
+        InstallAction::Refuse(_)
+    ));
+    assert!(matches!(
+        plan_install(path, &desired, &Existing::Other),
+        InstallAction::Refuse(_)
+    ));
+
+    assert_eq!(
+        plan_uninstall(&Existing::Missing),
+        UninstallAction::Unchanged
+    );
+    assert_eq!(
+        plan_uninstall(&Existing::File {
+            bytes: desired.as_bytes().to_vec(),
+            executable: true,
+        }),
+        UninstallAction::Remove
+    );
+    assert_eq!(
+        plan_uninstall(&Existing::File {
+            bytes: b"#!/bin/sh\nlefthook\n".to_vec(),
+            executable: true,
+        }),
+        UninstallAction::SkipForeign
+    );
+
+    let store_bin = Path::new("/nix/store/abc-gwm/bin/git-worktree-manager");
+    let store_root = Path::new("/nix/store/abc-gwm");
+    assert_eq!(
+        plan_gc_root(store_bin, true, None),
+        GcRootAction::Register(store_root.to_path_buf())
+    );
+    assert_eq!(
+        plan_gc_root(store_bin, true, Some(store_root)),
+        GcRootAction::Unchanged
+    );
+    assert!(matches!(
+        plan_gc_root(store_bin, false, None),
+        GcRootAction::Skip(_)
+    ));
+    assert!(matches!(
+        plan_gc_root(Path::new("/target/debug/git-worktree-manager"), true, None),
+        GcRootAction::Skip(_)
+    ));
 }

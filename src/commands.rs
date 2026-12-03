@@ -78,7 +78,7 @@ pub fn failed(
 }
 
 /// Each command's shortest arguments and its name, which the tests parse.
-pub const EXAMPLES: [(&[&str], CommandName); 14] = [
+pub const EXAMPLES: [(&[&str], CommandName); 18] = [
     (&["status"], CommandName::Status),
     (&["sweep", "--dry-run"], CommandName::Sweep),
     (&["finish", "wt"], CommandName::Finish),
@@ -96,6 +96,22 @@ pub const EXAMPLES: [(&[&str], CommandName); 14] = [
         &["hook", "reference-transaction", "prepared"],
         CommandName::Hook,
     ),
+    (
+        &[
+            "hook",
+            "post-checkout",
+            "0000000000000000000000000000000000000000",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "1",
+        ],
+        CommandName::HookPostCheckout,
+    ),
+    (
+        &["hook", "post-rewrite", "rebase"],
+        CommandName::HookPostRewrite,
+    ),
+    (&["hook", "install"], CommandName::HookInstall),
+    (&["hook", "uninstall"], CommandName::HookUninstall),
 ];
 
 #[cfg(test)]

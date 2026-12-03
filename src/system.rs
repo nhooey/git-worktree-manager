@@ -100,6 +100,7 @@ pub struct Metadata {
     pub kind: FileKind,
     pub size: u64,
     pub modified: Option<Timestamp>,
+    pub executable: bool,
 }
 
 /// A file's identity: its volume and its inode there. Two paths with one
@@ -198,6 +199,12 @@ pub trait System {
 
     /// Writes `bytes` to `path`, creating its folders.
     fn write_file(&mut self, path: &Path, bytes: &[u8]) -> Result<(), Failure>;
+
+    /// Writes `bytes` to `path`, creating its folders, and marks it executable.
+    fn write_executable(&mut self, path: &Path, bytes: &[u8]) -> Result<(), Failure>;
+
+    /// Creates `path` and any missing parent folders.
+    fn create_dir(&mut self, path: &Path) -> Result<(), Failure>;
 
     /// Copies `from` to `to`, which must not exist yet.
     fn copy_new(&mut self, from: &Path, to: &Path) -> Result<(), Failure>;

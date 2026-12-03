@@ -18,6 +18,7 @@ pub enum FakeFile {
     File {
         bytes: Vec<u8>,
         modified: Option<Timestamp>,
+        executable: bool,
     },
     Dir,
     /// A symbolic link to `target`, as written.
@@ -47,6 +48,13 @@ pub enum Act {
     Write {
         path: PathBuf,
         bytes: Vec<u8>,
+    },
+    WriteExecutable {
+        path: PathBuf,
+        bytes: Vec<u8>,
+    },
+    CreateDir {
+        path: PathBuf,
     },
     CopyNew {
         from: PathBuf,
@@ -148,6 +156,25 @@ impl Fake {
                     FakeFile::File {
                         bytes: bytes.into(),
                         modified: Some(self.now),
+                        executable: false,
+                    },
+                )])
+                .collect(),
+            ..self
+        }
+    }
+
+    pub fn with_executable_file(self, path: impl Into<PathBuf>, bytes: impl Into<Vec<u8>>) -> Self {
+        Self {
+            files: self
+                .files
+                .into_iter()
+                .chain([(
+                    path.into(),
+                    FakeFile::File {
+                        bytes: bytes.into(),
+                        modified: Some(self.now),
+                        executable: true,
                     },
                 )])
                 .collect(),
@@ -247,8 +274,19 @@ impl Fake {
     }
 
     fn store(&mut self, path: PathBuf, bytes: Vec<u8>) {
+        self.store_mode(path, bytes, false);
+    }
+
+    fn store_mode(&mut self, path: PathBuf, bytes: Vec<u8>, executable: bool) {
         let modified = Some(self.now);
-        self.files.insert(path, FakeFile::File { bytes, modified });
+        self.files.insert(
+            path,
+            FakeFile::File {
+                bytes,
+                modified,
+                executable,
+            },
+        );
     }
 }
 
@@ -314,20 +352,27 @@ impl System for Fake {
     fn metadata(&self, path: &Path) -> Result<Option<Metadata>, Failure> {
         let path = self.absolute(path);
         Ok(match self.files.get(&path) {
-            Some(FakeFile::File { bytes, modified }) => Some(Metadata {
+            Some(FakeFile::File {
+                bytes,
+                modified,
+                executable,
+            }) => Some(Metadata {
                 kind: FileKind::File,
                 size: bytes.len() as u64,
                 modified: *modified,
+                executable: *executable,
             }),
             Some(FakeFile::Link { target }) => Some(Metadata {
                 kind: FileKind::Symlink,
                 size: target.as_os_str().len() as u64,
                 modified: None,
+                executable: false,
             }),
             _ if self.is_dir(&path) => Some(Metadata {
                 kind: FileKind::Dir,
                 size: 0,
                 modified: None,
+                executable: false,
             }),
             _ => None,
         })
@@ -432,6 +477,23 @@ impl System for Fake {
             bytes: bytes.to_vec(),
         });
         self.store(path, bytes.to_vec());
+        Ok(())
+    }
+
+    fn write_executable(&mut self, path: &Path, bytes: &[u8]) -> Result<(), Failure> {
+        let path = self.absolute(path);
+        self.record(Act::WriteExecutable {
+            path: path.clone(),
+            bytes: bytes.to_vec(),
+        });
+        self.store_mode(path, bytes.to_vec(), true);
+        Ok(())
+    }
+
+    fn create_dir(&mut self, path: &Path) -> Result<(), Failure> {
+        let path = self.absolute(path);
+        self.record(Act::CreateDir { path: path.clone() });
+        self.files.entry(path).or_insert(FakeFile::Dir);
         Ok(())
     }
 

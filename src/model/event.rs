@@ -1,6 +1,8 @@
 //! A line of a repository's log, `events.jsonl` in its state folder: JSON
 //! Lines, for `jq`, appended one `write` at a time.
 
+use std::path::PathBuf;
+
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -38,6 +40,24 @@ pub enum EventKind {
         /// Why, when `finish --abandon --reason` gave one.
         reason: Option<String>,
     },
+    /// A checkout git ran `post-checkout` for.
+    Checkout {
+        worktree: PathBuf,
+        old: Oid,
+        new: Oid,
+        flag: String,
+        branch: Option<String>,
+    },
+    /// A linked worktree created by `git worktree add`, seen by
+    /// `post-checkout` with a null `old` in a linked worktree.
+    WorktreeAdd {
+        worktree: PathBuf,
+        branch: Option<String>,
+        new: Oid,
+    },
+    /// A commit replaced by `git commit --amend` or `git rebase`, as
+    /// `post-rewrite` saw it.
+    Rewrite { cause: String, old: Oid, new: Oid },
 }
 
 #[cfg(test)]
@@ -71,5 +91,50 @@ mod tests {
             serde_json::from_str::<Event>(&line).expect("readable"),
             event
         );
+    }
+
+    #[test]
+    fn test_checkout_worktree_add_and_rewrite_round_trip() {
+        let time: Timestamp = "2026-11-19T09:12:00Z".parse().expect("a time");
+        let a = Oid::from_hex(&"a".repeat(40)).expect("oid a");
+        let b = Oid::from_hex(&"b".repeat(40)).expect("oid b");
+        let events = [
+            Event {
+                time,
+                pid: 42,
+                kind: EventKind::Checkout {
+                    worktree: PathBuf::from("/src/app"),
+                    old: a,
+                    new: b,
+                    flag: "1".to_owned(),
+                    branch: Some("main".to_owned()),
+                },
+            },
+            Event {
+                time,
+                pid: 42,
+                kind: EventKind::WorktreeAdd {
+                    worktree: PathBuf::from("/src/app.worktrees/fix"),
+                    branch: Some("fix".to_owned()),
+                    new: b,
+                },
+            },
+            Event {
+                time,
+                pid: 42,
+                kind: EventKind::Rewrite {
+                    cause: "amend".to_owned(),
+                    old: a,
+                    new: b,
+                },
+            },
+        ];
+        for event in events {
+            let line = serde_json::to_string(&event).expect("serialisable");
+            assert_eq!(
+                serde_json::from_str::<Event>(&line).expect("readable"),
+                event
+            );
+        }
     }
 }

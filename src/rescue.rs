@@ -57,7 +57,10 @@ pub fn candidates(events: &[Event]) -> Vec<Candidate> {
                 old,
                 new,
             } => branch(reference).map(|name| (name, *old, *new)),
-            EventKind::Archived { .. } => None,
+            EventKind::Archived { .. }
+            | EventKind::Checkout { .. }
+            | EventKind::WorktreeAdd { .. }
+            | EventKind::Rewrite { .. } => None,
         })
         .fold(
             BTreeMap::<&str, Last>::new(),

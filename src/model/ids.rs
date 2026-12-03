@@ -198,5 +198,9 @@ string_enum! {
         Rules => "rules",
         Facts => "facts",
         Hook => "hook reference-transaction",
+        HookPostCheckout => "hook post-checkout",
+        HookPostRewrite => "hook post-rewrite",
+        HookInstall => "hook install",
+        HookUninstall => "hook uninstall",
     }
 }
