@@ -12,8 +12,8 @@ fn pair(owner: &str, repository: &str) -> (String, String) {
 fn test_backup_names() {
     let cases = [
         (
-            Some("git@github.com:nhooey/nix-worktrees.git"),
-            pair("nhooey", "nix-worktrees"),
+            Some("git@github.com:nhooey/git-worktree-manager.git"),
+            pair("nhooey", "git-worktree-manager"),
         ),
         (
             Some("https://github.com/nhooey/ansible"),

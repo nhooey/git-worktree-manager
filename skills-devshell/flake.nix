@@ -5,11 +5,11 @@
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     systems.url = "github:nix-systems/default";
 
-    # `agent-skill-flake` is the builder library, not a skill — it provides
+    # `agent-skills-nix` is the builder library, not a skill — it provides
     # `mkDevshellSkillsFlake`. Followed by every skill source below so the
     # whole tree shares one evaluation.
-    agent-skill-flake = {
-      url = "github:nhooey/agent-skill-flake";
+    agent-skills-nix = {
+      url = "github:nhooey/agent-skills-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
@@ -20,7 +20,7 @@
       url = "github:nhooey/skills-git";
       inputs = {
         nixpkgs.follows = "nixpkgs";
-        agent-skill-flake.follows = "agent-skill-flake";
+        agent-skill-flake.follows = "agent-skills-nix";
       };
     };
 
@@ -29,7 +29,7 @@
       url = "github:nhooey/skills-nix";
       inputs = {
         nixpkgs.follows = "nixpkgs";
-        agent-skill-flake.follows = "agent-skill-flake";
+        agent-skill-flake.follows = "agent-skills-nix";
       };
     };
   };
@@ -37,12 +37,12 @@
   outputs =
     {
       nixpkgs,
-      agent-skill-flake,
+      agent-skills-nix,
       skills-git,
       skills-nix,
       ...
     }@inputs:
-    agent-skill-flake.lib.mkDevshellSkillsFlake {
+    agent-skills-nix.lib.mkDevshellSkillsFlake {
       inherit nixpkgs;
       systems = import inputs.systems;
       name = "git-worktree-manager-skills";
