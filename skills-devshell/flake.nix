@@ -15,6 +15,16 @@
 
     # Every input below this divider is a skill source.
 
+    # rust-skills: pure functional Rust style.
+    rust-skills = {
+      url = "github:nhooey/rust-skills";
+      inputs = {
+        nixpkgs.follows = "nixpkgs";
+        systems.follows = "systems";
+        agent-skills-nix.follows = "agent-skills-nix";
+      };
+    };
+
     # All of skills-git's skills (git hygiene, GitHub policy, PR lifecycle).
     skills-git = {
       url = "github:nhooey/skills-git";
@@ -38,6 +48,7 @@
     {
       nixpkgs,
       agent-skills-nix,
+      rust-skills,
       skills-git,
       skills-nix,
       ...
@@ -47,6 +58,12 @@
       systems = import inputs.systems;
       name = "git-worktree-manager-skills";
       sources = [
+        {
+          source = rust-skills;
+          skills = [
+            "rust-hygiene-functional-style"
+          ];
+        }
         { source = skills-git; }
         {
           source = skills-nix;
