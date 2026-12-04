@@ -187,6 +187,7 @@ string_enum! {
         Status => "status",
         Sweep => "sweep",
         Finish => "finish",
+        Branches => "branches",
         ArchiveWrite => "archive write",
         ArchiveVerify => "archive verify",
         ArchiveList => "archive list",

@@ -34,6 +34,7 @@ Every command takes `--help`, and long options only.
 | [`status`](#status) | Prints the plan for every worktree and local branch, and changes nothing |
 | [`sweep`](#sweep) | Carries the plan out |
 | [`finish`](#finish) | Removes one worktree and its branch now, or says why not |
+| [`branches`](#branches) | Reports or applies branch tidying: deletes merged branches and rebases clean ones |
 | [`archive write`](#archive) | Archives the branches named, or every unmerged branch whose tip the backup lacks |
 | [`archive verify`](#archive) | Runs the compare pass over every archive in the backup |
 | [`archive list`](#archive) | Lists the backup's archives |
@@ -96,6 +97,22 @@ git-worktree-manager finish [OPTIONS] <worktree>
 - **What it writes:** besides the worktree and branch, an `archived` line in the log for each archive it writes (see [The log](#the-log)), and the backup's READMEs when it archives.
 - **Exits:** 0 when the worktree is ended, or planned under `--dry-run`; 1 when a step or an archive failed; 2 when the path is no worktree of its repository; 3 with the reasons on standard error when the worktree stays.
 - **A worktree whose folder is gone** is found from the repository `finish` runs in, so run it inside that repository.
+
+### branches
+
+```text
+git-worktree-manager branches [OPTIONS] [branch]...
+```
+
+- `[branch]...`: specific branch names to select (default: all planned items).
+- `--apply`: carry out the selected actions. Without `--apply`, `branches` runs as a read-only dry-run report and changes nothing.
+- `--remote <remote>`: remote used for remote branch deletion and lease-pushed rebases (default: `origin`).
+- `--keep <pattern>`: branch name glob patterns to keep untouched (repeatable; defaults to `main`, `master`, `release/*`).
+- `--action <kind>`: limit to `delete-local`, `delete-remote`, or `rebase` (repeatable).
+- `--repository <checkout>`, `--default-branch <branch>`: see [What the commands share](#what-the-commands-share).
+- `--format <format>`: `text` (the default), `json`, or `markdown`.
+
+`branches` detects direct, squash, and rebase merges, plans conflict-free rebases onto the default branch (force-pushing with `--force-with-lease` when in sync with the remote), and flags stacks, conflicts, diverged copies, merge commits, and branches checked out in other worktrees for review. Every destructive deletion of an unlanded squash- or rebase-merged commit archives and verifies it in the local bare-repo backup before removing the branch.
 
 ### archive
 

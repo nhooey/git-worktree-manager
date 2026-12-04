@@ -3,6 +3,7 @@
 //! through the system edge again.
 
 pub mod archive;
+pub mod branches;
 pub mod clean;
 pub mod disk;
 pub mod env;
@@ -78,10 +79,11 @@ pub fn failed(
 }
 
 /// Each command's shortest arguments and its name, which the tests parse.
-pub const EXAMPLES: [(&[&str], CommandName); 18] = [
+pub const EXAMPLES: [(&[&str], CommandName); 19] = [
     (&["status"], CommandName::Status),
     (&["sweep", "--dry-run"], CommandName::Sweep),
     (&["finish", "wt"], CommandName::Finish),
+    (&["branches"], CommandName::Branches),
     (&["archive", "write"], CommandName::ArchiveWrite),
     (&["archive", "verify"], CommandName::ArchiveVerify),
     (&["archive", "list"], CommandName::ArchiveList),
