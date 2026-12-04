@@ -34,6 +34,7 @@ fn test_the_commands_are_the_nodes() {
             "status",
             "sweep",
             "finish",
+            "branches",
             "archive",
             "archive write",
             "archive verify",

@@ -43,6 +43,8 @@ pub enum Command {
     Sweep(commands::sweep::Args),
     /// Remove one worktree and its branch now, or say why not
     Finish(commands::finish::Args),
+    /// Report or apply branch tidying: delete merged branches and rebase clean ones
+    Branches(commands::branches::Args),
     /// Write, verify, list and restore archives in the local backup
     #[command(subcommand)]
     Archive(commands::archive::Command),
@@ -71,6 +73,7 @@ impl Command {
             Self::Status(_) => CommandName::Status,
             Self::Sweep(_) => CommandName::Sweep,
             Self::Finish(_) => CommandName::Finish,
+            Self::Branches(_) => CommandName::Branches,
             Self::Archive(Archive::Write(_)) => CommandName::ArchiveWrite,
             Self::Archive(Archive::Verify(_)) => CommandName::ArchiveVerify,
             Self::Archive(Archive::List(_)) => CommandName::ArchiveList,
@@ -95,6 +98,7 @@ impl Command {
         let format = match self {
             Self::Status(args) => return args.format.format == ReportFormat::Json,
             Self::Sweep(args) => return args.format.format == ReportFormat::Json,
+            Self::Branches(args) => return args.format.format == ReportFormat::Json,
             Self::Hook(commands::hook::Command::Install(args)) => &args.format,
             Self::Hook(commands::hook::Command::Uninstall(args)) => &args.format,
             Self::Hook(_) => return false,
@@ -217,6 +221,7 @@ fn dispatch(command: &Command, system: &mut impl System) -> Result<Status, Failu
         Command::Status(args) => commands::status::run(args, system),
         Command::Sweep(args) => commands::sweep::run(args, system),
         Command::Finish(args) => commands::finish::run(args, system),
+        Command::Branches(args) => commands::branches::run(args, system),
         Command::Archive(command) => commands::archive::run(command, system),
         Command::Clean(args) => commands::clean::run(args, system),
         Command::Env(args) => commands::env::run(args, system),
