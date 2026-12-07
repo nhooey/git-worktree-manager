@@ -71,6 +71,7 @@ git-worktree-manager sweep [OPTIONS]
 ```
 
 - `--unattended`: the mode the hook runs a sweep in; see [The sweep](#the-sweep).
+- `--backstop`: start `sweep --unattended` detached when `last-sweep.json` is missing or older than an hour, and print one attention line when anything waits on a person.
 - `--dry-run`: change nothing, and print what would be done.
 - `--repository <checkout>`, `--repositories <file>`, `--root <dir>`, `--default-branch <branch>`.
 - `--size`: measure each worktree's bytes on disk.
@@ -686,6 +687,19 @@ These reads stay on `git` or `ps`:
 Every change to refs, worktrees and the backup goes through `git`: `worktree remove`, `update-ref -d`, `init --bare` and `push` into the backup, and `fetch` and `update-ref` for a restore. Each `git` call runs as [Git's variables](#what-the-commands-share) says.
 
 Files change without `git`: `clean` and the sweep's orphaned-build-output step delete files, the hook, the sweep and `finish` append to the log and write the state folder, `archive write`, the sweep and `finish` write the backup's READMEs, and `provision` writes files and runs `direnv` and `tmutil`.
+
+## Dev shell module
+
+`flakeModules.default` integrates `git-worktree-manager` into a `numtide/devshell` flake-parts dev shell under `perSystem.worktrees`:
+
+| Option | Default | Does |
+| --- | --- | --- |
+| `enable` | `true` | Adds `git-worktree-manager` to the dev shell and runs the lifecycle startup hook |
+| `sweep.mode` | `"report"` | Writes `worktreeManager.unattended` locally (`"apply"` maps to `"sweep"`) |
+| `package` | `packages.<system>.default` | The `git-worktree-manager` package offered in the dev shell |
+| `devshell` | `"default"` | The `devshells.<name>` entry to configure |
+
+On entering the dev shell inside a git repository, the startup hook runs `hook install`, sets `remote.origin.prune = true` and `worktreeManager.unattended` locally only when they differ, and runs `sweep --backstop` so a stale report triggers a detached sweep and pending attention items print a single summary line.
 
 ## Development
 
