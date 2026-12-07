@@ -696,10 +696,11 @@ Files change without `git`: `clean` and the sweep's orphaned-build-output step d
 | --- | --- | --- |
 | `enable` | `true` | Adds `git-worktree-manager` to the dev shell and runs the lifecycle startup hook |
 | `sweep.mode` | `"report"` | Writes `worktreeManager.unattended` locally (`"apply"` maps to `"sweep"`) |
+| `languages` | `[ ]` | Languages passed to `env --languages` for shared build caches (`null` auto-detects from the worktree root) |
 | `package` | `packages.<system>.default` | The `git-worktree-manager` package offered in the dev shell |
 | `devshell` | `"default"` | The `devshells.<name>` entry to configure |
 
-On entering the dev shell inside a git repository, the startup hook runs `hook install`, sets `remote.origin.prune = true` and `worktreeManager.unattended` locally only when they differ, and runs `sweep --backstop` so a stale report triggers a detached sweep and pending attention items print a single summary line.
+On entering the dev shell inside a git repository, the startup hook runs `hook install`, sets `remote.origin.prune = true` and `worktreeManager.unattended` locally only when they differ, evaluates `env` for the configured `languages` (leaving already-set user variables alone), runs `provision` idempotently so new worktrees are provisioned on first entry, and runs `sweep --backstop` so a stale report triggers a detached sweep and pending attention items print a single summary line.
 
 ## Development
 

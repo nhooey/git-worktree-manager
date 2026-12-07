@@ -118,6 +118,13 @@
             applyTestShell = mkTestShell {
               sweep.mode = "apply";
             };
+            cachesTestShell = mkTestShell {
+              sweep.mode = "report";
+              languages = [
+                "rust"
+                "python"
+              ];
+            };
           in
           {
             packages = {
@@ -261,6 +268,48 @@
                       sleep 0.1
                     done
                     test ! -d "$TMPDIR/repo.worktrees/landed"
+
+                    # Shared build caches and automatic provisioning across two worktrees.
+                    git -C "$TMPDIR/repo" worktree add -b wt-a "$TMPDIR/repo.worktrees/wt-a" origin/main
+                    git -C "$TMPDIR/repo" worktree add -b wt-b "$TMPDIR/repo.worktrees/wt-b" origin/main
+
+                    workdir="$TMPDIR"
+                    (
+                      set +u
+                      cd "$workdir/repo.worktrees/wt-a"
+                      export PRJ_ROOT="$workdir/repo.worktrees/wt-a"
+                      eval "${cachesTestShell.shellHook}"
+                      test -n "$WORKTREE_MANAGER_BUILD_ROOT"
+                      test -n "$WORKTREE_MANAGER_BUILD_DIR"
+                      test -n "$CARGO_BUILD_BUILD_DIR"
+                      test -n "$CARGO_TARGET_DIR"
+                      test -n "$PYTHONPYCACHEPREFIX"
+                      test -n "$UV_PROJECT_ENVIRONMENT"
+                      test -f "$WORKTREE_MANAGER_BUILD_ROOT/REPO"
+                      test -f "$WORKTREE_MANAGER_BUILD_DIR/WORKTREE"
+                      printf '%s\n' "$CARGO_BUILD_BUILD_DIR" > "$workdir/shared-a"
+                      printf '%s\n' "$CARGO_TARGET_DIR" > "$workdir/target-a"
+                    )
+
+                    (
+                      set +u
+                      cd "$workdir/repo.worktrees/wt-b"
+                      export PRJ_ROOT="$workdir/repo.worktrees/wt-b"
+                      eval "${cachesTestShell.shellHook}"
+                      test -f "$WORKTREE_MANAGER_BUILD_DIR/WORKTREE"
+                      test "$CARGO_BUILD_BUILD_DIR" = "$(cat "$workdir/shared-a")"
+                      test "$CARGO_TARGET_DIR" != "$(cat "$workdir/target-a")"
+                    )
+
+                    # A variable already set before the dev shell loads keeps its value.
+                    (
+                      set +u
+                      cd "$workdir/repo.worktrees/wt-a"
+                      export PRJ_ROOT="$workdir/repo.worktrees/wt-a"
+                      export CARGO_TARGET_DIR="/custom/target"
+                      eval "${cachesTestShell.shellHook}"
+                      test "$CARGO_TARGET_DIR" = "/custom/target"
+                    )
 
                     touch "$out"
                   '';
