@@ -186,7 +186,11 @@ string_enum! {
     pub enum CommandName {
         Status => "status",
         Sweep => "sweep",
+        New => "new",
+        Claim => "claim",
+        Release => "release",
         Finish => "finish",
+        Recover => "recover",
         Branches => "branches",
         ArchiveWrite => "archive write",
         ArchiveVerify => "archive verify",

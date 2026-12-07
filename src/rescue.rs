@@ -3,9 +3,12 @@
 
 use std::collections::BTreeMap;
 
+use jiff::Timestamp;
+
 use crate::hook::CUT_MARK;
 use crate::model::Oid;
 use crate::model::event::{Event, EventKind};
+use crate::time::to_second;
 
 /// The namespace of the branches the rescue looks for.
 const BRANCHES: &str = "refs/heads/";
@@ -60,7 +63,11 @@ pub fn candidates(events: &[Event]) -> Vec<Candidate> {
             EventKind::Archived { .. }
             | EventKind::Checkout { .. }
             | EventKind::WorktreeAdd { .. }
-            | EventKind::Rewrite { .. } => None,
+            | EventKind::Rewrite { .. }
+            | EventKind::WorktreeNew { .. }
+            | EventKind::Lock { .. }
+            | EventKind::LockRelease { .. }
+            | EventKind::Recover { .. } => None,
         })
         .fold(
             BTreeMap::<&str, Last>::new(),
@@ -89,6 +96,40 @@ pub fn candidates(events: &[Event]) -> Vec<Candidate> {
             })
         })
         .collect()
+}
+
+/// Logged tips for `target_branch` from ref deletions and archived events,
+/// newest first, optionally narrowed to events in the second `at`.
+pub fn log_tips(
+    events: &[Event],
+    target_branch: &str,
+    at: Option<Timestamp>,
+) -> Vec<(Timestamp, Oid)> {
+    let mut tips: Vec<(Timestamp, Oid)> = events
+        .iter()
+        .filter_map(|event| {
+            let oid = match &event.kind {
+                EventKind::Ref {
+                    reference,
+                    old,
+                    new,
+                } if branch(reference) == Some(target_branch)
+                    && new.is_null()
+                    && !old.is_null() =>
+                {
+                    *old
+                }
+                EventKind::Archived {
+                    branch: name, tip, ..
+                } if name == target_branch => *tip,
+                _ => return None,
+            };
+            let matches_at = at.is_none_or(|want| to_second(event.time) == to_second(want));
+            matches_at.then_some((event.time, oid))
+        })
+        .collect();
+    tips.reverse();
+    tips
 }
 
 #[cfg(test)]
