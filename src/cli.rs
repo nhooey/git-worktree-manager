@@ -41,8 +41,16 @@ pub enum Command {
     Status(commands::status::Args),
     /// Carry the plan out
     Sweep(commands::sweep::Args),
+    /// Create a linked worktree on a new branch and lock it in one step
+    New(commands::new::Args),
+    /// Lock the current or named worktree for this worker
+    Claim(commands::claim::Args),
+    /// Unlock a worktree and print its verdict for the next sweep
+    Release(commands::release::Args),
     /// Remove one worktree and its branch now, or say why not
     Finish(commands::finish::Args),
+    /// Recreate a deleted branch from its local archive or log
+    Recover(commands::recover::Args),
     /// Report or apply branch tidying: delete merged branches and rebase clean ones
     Branches(commands::branches::Args),
     /// Write, verify, list and restore archives in the local backup
@@ -72,7 +80,11 @@ impl Command {
         match self {
             Self::Status(_) => CommandName::Status,
             Self::Sweep(_) => CommandName::Sweep,
+            Self::New(_) => CommandName::New,
+            Self::Claim(_) => CommandName::Claim,
+            Self::Release(_) => CommandName::Release,
             Self::Finish(_) => CommandName::Finish,
+            Self::Recover(_) => CommandName::Recover,
             Self::Branches(_) => CommandName::Branches,
             Self::Archive(Archive::Write(_)) => CommandName::ArchiveWrite,
             Self::Archive(Archive::Verify(_)) => CommandName::ArchiveVerify,
@@ -102,7 +114,11 @@ impl Command {
             Self::Hook(commands::hook::Command::Install(args)) => &args.format,
             Self::Hook(commands::hook::Command::Uninstall(args)) => &args.format,
             Self::Hook(_) => return false,
+            Self::New(args) => &args.format,
+            Self::Claim(args) => &args.format,
+            Self::Release(args) => &args.format,
             Self::Finish(args) => &args.format,
+            Self::Recover(args) => &args.format,
             Self::Archive(Archive::Write(args)) => &args.format,
             Self::Archive(Archive::Verify(args)) => &args.format,
             Self::Archive(Archive::List(args)) => &args.format,
@@ -220,7 +236,11 @@ fn dispatch(command: &Command, system: &mut impl System) -> Result<Status, Failu
     match command {
         Command::Status(args) => commands::status::run(args, system),
         Command::Sweep(args) => commands::sweep::run(args, system),
+        Command::New(args) => commands::new::run(args, system),
+        Command::Claim(args) => commands::claim::run(args, system),
+        Command::Release(args) => commands::release::run(args, system),
         Command::Finish(args) => commands::finish::run(args, system),
+        Command::Recover(args) => commands::recover::run(args, system),
         Command::Branches(args) => commands::branches::run(args, system),
         Command::Archive(command) => commands::archive::run(command, system),
         Command::Clean(args) => commands::clean::run(args, system),

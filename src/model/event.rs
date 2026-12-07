@@ -58,6 +58,28 @@ pub enum EventKind {
     /// A commit replaced by `git commit --amend` or `git rebase`, as
     /// `post-rewrite` saw it.
     Rewrite { cause: String, old: Oid, new: Oid },
+    /// A worktree created and locked by `new`.
+    WorktreeNew {
+        worktree: PathBuf,
+        branch: String,
+        from: String,
+        reason: String,
+    },
+    /// A worktree locked by `claim`.
+    Lock { worktree: PathBuf, reason: String },
+    /// A worktree unlocked by `release` or `finish`.
+    LockRelease {
+        worktree: PathBuf,
+        previous_reason: Option<String>,
+    },
+    /// A branch recreated by `recover`.
+    Recover {
+        branch: String,
+        tip: Oid,
+        source: String,
+        #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
+        reference: Option<String>,
+    },
 }
 
 #[cfg(test)]
