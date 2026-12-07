@@ -33,7 +33,11 @@ fn test_the_commands_are_the_nodes() {
         [
             "status",
             "sweep",
+            "new",
+            "claim",
+            "release",
             "finish",
+            "recover",
             "branches",
             "archive",
             "archive write",

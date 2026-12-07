@@ -7,7 +7,7 @@ use jiff::{SignedDuration, Timestamp};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use crate::time::parse_time;
+use crate::time::{parse_time, to_second};
 
 /// How far a process's start time may stray from the time a lock names.
 pub const START_TOLERANCE: SignedDuration = SignedDuration::from_secs(2);
@@ -103,6 +103,36 @@ pub fn alive(lock: &Lock, process_start: Option<Timestamp>) -> Option<bool> {
         }
         (Some(since), _) => start <= since + START_TOLERANCE,
     })
+}
+
+/// Formats a lock reason in the `since` form that [`parse`] reads.
+pub fn format_reason(who: &str, now: Timestamp) -> String {
+    format!("{who} since {}", to_second(now))
+}
+
+/// The agent id of a Claude Code lock (`claude agent <id>`), if `lock` is one.
+pub fn claude_agent_id(lock: &Lock) -> Option<&str> {
+    (lock.form == LockForm::ClaudeAgent)
+        .then(|| lock.who.strip_prefix("claude agent "))
+        .flatten()
+}
+
+/// Whether `lock` is Claude Code's lock for the agent named by `agent_id`.
+pub fn matches_claude_agent_id(lock: &Lock, agent_id: &str) -> bool {
+    claude_agent_id(lock) == Some(agent_id)
+}
+
+/// Whether `lock` is Claude Code's lock for the same agent that `who` names.
+pub fn is_same_claude_agent(lock: &Lock, who: &str) -> bool {
+    let Some(id) = claude_agent_id(lock) else {
+        return false;
+    };
+    let trimmed = who.trim();
+    trimmed == id
+        || trimmed == lock.who
+        || trimmed.starts_with(&format!("claude agent {id} "))
+        || trimmed == format!("claude session {id}")
+        || trimmed.starts_with(&format!("claude session {id} "))
 }
 
 #[cfg(test)]

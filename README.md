@@ -33,7 +33,11 @@ Every command takes `--help`, and long options only.
 | --- | --- |
 | [`status`](#status) | Prints the plan for every worktree and local branch, and changes nothing |
 | [`sweep`](#sweep) | Carries the plan out |
+| [`new`](#new) | Creates a linked worktree on a new branch and locks it in one step |
+| [`claim`](#claim) | Locks the current or named worktree for this worker |
+| [`release`](#release) | Unlocks a worktree and prints its verdict for the next sweep |
 | [`finish`](#finish) | Removes one worktree and its branch now, or says why not |
+| [`recover`](#recover) | Recreates a deleted branch from its local archive or log |
 | [`branches`](#branches) | Reports or applies branch tidying: deletes merged branches and rebases clean ones |
 | [`archive write`](#archive) | Archives the branches named, or every unmerged branch whose tip the backup lacks |
 | [`archive verify`](#archive) | Runs the compare pass over every archive in the backup |
@@ -79,15 +83,54 @@ git-worktree-manager sweep [OPTIONS]
 
 See [The sweep](#the-sweep) for what it does, in order.
 
+### new
+
+```text
+git-worktree-manager new [OPTIONS] <branch>
+```
+
+- `<branch>`: the new branch name.
+- `--from <ref>`: starting commit or ref (default: `origin/<default>`).
+- `--path <dir>`: worktree folder (default: `<checkout>.worktrees/<branch>`).
+- `--who <text>`: lock holder (default: `$WORKTREE_MANAGER_WHO`, `$WORKTREES_WHO`, then `$USER`).
+- `--repository <checkout>`, `--default-branch <branch>`, `--format text|json`.
+
+Creates and locks the worktree in one `git worktree add --lock --reason "<who> since <UTC time>"` step, logs `worktree-new`, and prints the worktree path.
+
+### claim
+
+```text
+git-worktree-manager claim [OPTIONS]
+```
+
+- `--who <text>`: lock holder (default: `$WORKTREE_MANAGER_WHO`, `$WORKTREES_WHO`, then `$USER`).
+- `--worktree <path>`: the worktree to lock (default: the one the command runs in).
+- `--format text|json`.
+
+Locks the worktree with `"<who> since <UTC time>"` and logs `lock`. Refuses a worktree already locked by someone else, printing the lock's reason; a Claude Code lock for the same agent counts as already held.
+
+### release
+
+```text
+git-worktree-manager release [OPTIONS]
+```
+
+- `--worktree <path>`: the worktree to unlock (default: the one the command runs in).
+- `--if-claude-agent <id>`: unlock only when the lock is Claude Code's lock for `<id>`.
+- `--default-branch <branch>`, `--format text|json`.
+
+Unlocks the worktree, logs `lock-release`, and prints its verdict for the next sweep (removable, prunable, or kept with reasons).
+
 ### finish
 
 ```text
-git-worktree-manager finish [OPTIONS] <worktree>
+git-worktree-manager finish [OPTIONS] [worktree]
 ```
 
-- `<worktree>`: the worktree.
+- `[worktree]`: the worktree (default: the one the command runs in; when omitted, releases its lock before finishing).
 - `--abandon`: end it though its work hasn't landed: archive the branch, compare the archive, then remove and delete. It requires `--reason`.
 - `--reason <text>`: why it is abandoned, logged with the archive. It requires `--abandon`.
+- `--commit-uncommitted`: commit uncommitted changes before archiving under `--abandon`.
 - `--dry-run`: change nothing, and print what would be done.
 - `--default-branch <branch>`: the default branch when `refs/remotes/origin/HEAD` names none; it counts only when `refs/remotes/origin/<branch>` holds a commit (see [What the commands share](#what-the-commands-share)).
 - `--format <format>`: `text` (the default) or `json`.
@@ -98,6 +141,18 @@ git-worktree-manager finish [OPTIONS] <worktree>
 - **What it writes:** besides the worktree and branch, an `archived` line in the log for each archive it writes (see [The log](#the-log)), and the backup's READMEs when it archives.
 - **Exits:** 0 when the worktree is ended, or planned under `--dry-run`; 1 when a step or an archive failed; 2 when the path is no worktree of its repository; 3 with the reasons on standard error when the worktree stays.
 - **A worktree whose folder is gone** is found from the repository `finish` runs in, so run it inside that repository.
+
+### recover
+
+```text
+git-worktree-manager recover [OPTIONS] <branch>
+```
+
+- `<branch>`: the deleted branch to recreate.
+- `--at <time>`: pick the archive or log entry at this time or archive stamp.
+- `--dry-run`, `--repository <checkout>`, `--format text|json`.
+
+Recreates a deleted branch from its archive in the local backup, or from the tip recorded in `events.jsonl` while the commit object still exists in the repository, and logs `recover`.
 
 ### branches
 
