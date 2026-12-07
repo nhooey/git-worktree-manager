@@ -20,6 +20,10 @@ pub struct Args {
         Unattended::Sweep,
     ))]
     pub unattended: bool,
+    /// Start an unattended sweep detached when last-sweep.json is absent or
+    /// over an hour old, and print one attention line when anything waits
+    #[arg(long, conflicts_with_all = ["unattended", "dry_run", "repositories", "size"])]
+    pub backstop: bool,
     #[command(flatten)]
     pub dry_run: DryRunArg,
     #[command(flatten)]
@@ -38,6 +42,10 @@ pub struct Args {
 /// when a repository couldn't be read, a step failed or an archive failed
 /// its compare, after the others are swept.
 pub fn run(args: &Args, system: &mut impl System) -> Result<Status, Failure> {
+    if args.backstop {
+        sweep::backstop::run(system, args.repository.repository.as_deref())?;
+        return Ok(Status::Done);
+    }
     let request = Request {
         command: CommandName::Sweep,
         source: sweep::source(&args.repository, &args.repositories),

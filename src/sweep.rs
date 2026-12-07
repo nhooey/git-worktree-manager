@@ -9,6 +9,7 @@
 //! place of [`nothing_done`].
 
 mod act;
+pub mod backstop;
 mod build_output;
 mod rescues;
 mod select;
