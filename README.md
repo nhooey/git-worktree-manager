@@ -76,6 +76,7 @@ git-worktree-manager sweep [OPTIONS]
 
 - `--unattended`: the mode the hook runs a sweep in; see [The sweep](#the-sweep).
 - `--backstop`: start `sweep --unattended` detached when `last-sweep.json` is missing or older than an hour, and print one attention line when anything waits on a person.
+- `--notice`: print one attention line from `last-sweep.json` when anything waits on a person, without scanning git or starting a sweep.
 - `--dry-run`: change nothing, and print what would be done.
 - `--repository <checkout>`, `--repositories <file>`, `--root <dir>`, `--default-branch <branch>`.
 - `--size`: measure each worktree's bytes on disk.
@@ -117,6 +118,7 @@ git-worktree-manager release [OPTIONS]
 
 - `--worktree <path>`: the worktree to unlock (default: the one the command runs in).
 - `--if-claude-agent <id>`: unlock only when the lock is Claude Code's lock for `<id>`.
+- `--by <who>`: record who released the lock in the `lock-release` log entry.
 - `--default-branch <branch>`, `--format text|json`.
 
 Unlocks the worktree, logs `lock-release`, and prints its verdict for the next sweep (removable, prunable, or kept with reasons).

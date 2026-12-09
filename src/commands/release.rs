@@ -26,6 +26,9 @@ pub struct Args {
     /// Release only when the lock is Claude Code's lock for this agent id
     #[arg(long, value_name = "id")]
     pub if_claude_agent: Option<String>,
+    /// Who released the lock, recorded in the log
+    #[arg(long, value_name = "who")]
+    pub by: Option<String>,
     #[command(flatten)]
     pub default_branch: DefaultBranchArg,
     #[command(flatten)]
@@ -166,6 +169,7 @@ pub fn run(args_in: &Args, system: &mut impl System) -> Result<Status, Failure> 
                 EventKind::LockRelease {
                     worktree: worktree.clone(),
                     previous_reason: Some(reason.clone()),
+                    by: args_in.by.clone(),
                 },
             );
             (true, Some(reason))

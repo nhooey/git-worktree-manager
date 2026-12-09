@@ -1,0 +1,8 @@
+{
+  "name": "git-worktree-manager-hooks",
+  "version": "0.2.0",
+  "description": "Hooks that call git-worktree-manager in every session: SubagentStop releases a finished subagent's worktree lock, and SessionStart surfaces the last sweep's attention notice once a day per repository. Each does nothing when git-worktree-manager isn't on the PATH.",
+  "author": { "name": "Neil Hooey" },
+  "homepage": "https://github.com/nhooey/git-worktree-manager",
+  "repository": "https://github.com/nhooey/git-worktree-manager"
+}
