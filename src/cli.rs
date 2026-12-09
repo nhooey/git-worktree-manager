@@ -51,6 +51,8 @@ pub enum Command {
     Finish(commands::finish::Args),
     /// Recreate a deleted branch from its local archive or log
     Recover(commands::recover::Args),
+    /// Build a throwaway merge preview on preview/<name> without touching an index
+    Preview(commands::preview::Args),
     /// Report or apply branch tidying: delete merged branches and rebase clean ones
     Branches(commands::branches::Args),
     /// Write, verify, list and restore archives in the local backup
@@ -85,6 +87,7 @@ impl Command {
             Self::Release(_) => CommandName::Release,
             Self::Finish(_) => CommandName::Finish,
             Self::Recover(_) => CommandName::Recover,
+            Self::Preview(_) => CommandName::Preview,
             Self::Branches(_) => CommandName::Branches,
             Self::Archive(Archive::Write(_)) => CommandName::ArchiveWrite,
             Self::Archive(Archive::Verify(_)) => CommandName::ArchiveVerify,
@@ -119,6 +122,7 @@ impl Command {
             Self::Release(args) => &args.format,
             Self::Finish(args) => &args.format,
             Self::Recover(args) => &args.format,
+            Self::Preview(args) => &args.format,
             Self::Archive(Archive::Write(args)) => &args.format,
             Self::Archive(Archive::Verify(args)) => &args.format,
             Self::Archive(Archive::List(args)) => &args.format,
@@ -241,6 +245,7 @@ fn dispatch(command: &Command, system: &mut impl System) -> Result<Status, Failu
         Command::Release(args) => commands::release::run(args, system),
         Command::Finish(args) => commands::finish::run(args, system),
         Command::Recover(args) => commands::recover::run(args, system),
+        Command::Preview(args) => commands::preview::run(args, system),
         Command::Branches(args) => commands::branches::run(args, system),
         Command::Archive(command) => commands::archive::run(command, system),
         Command::Clean(args) => commands::clean::run(args, system),

@@ -38,6 +38,7 @@ fn test_the_commands_are_the_nodes() {
             "release",
             "finish",
             "recover",
+            "preview",
             "branches",
             "archive",
             "archive write",

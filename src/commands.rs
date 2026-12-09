@@ -12,6 +12,7 @@ pub mod facts;
 pub mod finish;
 pub mod hook;
 pub mod new;
+pub mod preview;
 pub mod provision;
 pub mod recover;
 pub mod release;
@@ -126,7 +127,7 @@ pub fn append_event(system: &mut impl System, common_dir: &Path, kind: EventKind
 }
 
 /// Each command's shortest arguments and its name, which the tests parse.
-pub const EXAMPLES: [(&[&str], CommandName); 23] = [
+pub const EXAMPLES: [(&[&str], CommandName); 24] = [
     (&["status"], CommandName::Status),
     (&["sweep", "--dry-run"], CommandName::Sweep),
     (&["new", "fix"], CommandName::New),
@@ -134,6 +135,7 @@ pub const EXAMPLES: [(&[&str], CommandName); 23] = [
     (&["release"], CommandName::Release),
     (&["finish", "wt"], CommandName::Finish),
     (&["recover", "fix"], CommandName::Recover),
+    (&["preview", "combo", "fix"], CommandName::Preview),
     (&["branches"], CommandName::Branches),
     (&["archive", "write"], CommandName::ArchiveWrite),
     (&["archive", "verify"], CommandName::ArchiveVerify),
