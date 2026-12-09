@@ -191,6 +191,7 @@ string_enum! {
         Release => "release",
         Finish => "finish",
         Recover => "recover",
+        Preview => "preview",
         Branches => "branches",
         ArchiveWrite => "archive write",
         ArchiveVerify => "archive verify",

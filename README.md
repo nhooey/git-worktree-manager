@@ -38,6 +38,7 @@ Every command takes `--help`, and long options only.
 | [`release`](#release) | Unlocks a worktree and prints its verdict for the next sweep |
 | [`finish`](#finish) | Removes one worktree and its branch now, or says why not |
 | [`recover`](#recover) | Recreates a deleted branch from its local archive or log |
+| [`preview`](#preview) | Builds a throwaway chain of indexless merge commits on `preview/<name>` |
 | [`branches`](#branches) | Reports or applies branch tidying: deletes merged branches and rebases clean ones |
 | [`archive write`](#archive) | Archives the branches named, or every unmerged branch whose tip the backup lacks |
 | [`archive verify`](#archive) | Runs the compare pass over every archive in the backup |
@@ -155,6 +156,21 @@ git-worktree-manager recover [OPTIONS] <branch>
 - `--dry-run`, `--repository <checkout>`, `--format text|json`.
 
 Recreates a deleted branch from its archive in the local backup, or from the tip recorded in `events.jsonl` while the commit object still exists in the repository, and logs `recover`.
+
+### preview
+
+```text
+git-worktree-manager preview <name> [--base <ref>] [--pull-request <number>]... [<ref>...] [--worktree]
+```
+
+- `<name>`: preview name; updates `refs/heads/preview/<name>`, replacing any earlier preview of the same name.
+- `--base <ref>`: starting commit or ref (default: `origin/<default>`).
+- `--pull-request <number>`: pull request to fetch from `origin` as `refs/pull/<number>/head` (repeatable).
+- `<ref>...`: additional refs to merge in order.
+- `--worktree`: add a locked worktree on `preview/<name>` after building the branch (with optional `--path <dir>` and `--who <text>`).
+- `--repository <checkout>`, `--default-branch <branch>`, `--format text|json`.
+
+Merges each head sequentially with `git merge-tree --write-tree` and `git commit-tree` without touching any index or worktree. On conflict, names both refs and the conflicting paths and writes no branch.
 
 ### branches
 
