@@ -61,6 +61,25 @@ in
           description = "The `git-worktree-manager` package offered in the dev shell.";
         };
 
+        diskFloorWarning = mkOption {
+          type = types.bool;
+          default = true;
+          description = ''
+            Whether the dev shell, when it loads, warns on standard error
+            that the volume of its root is below a disk floor, with the
+            check the plugin's disk floor hook makes before every agent's
+            Bash command. It warns and never fails, since a shell that won't
+            start can't be used to clean up.
+          '';
+        };
+
+        hooksPlugin = mkOption {
+          type = types.package;
+          default = withSystem system ({ config, ... }: config.packages.hooks-plugin);
+          defaultText = lib.literalMD "git-worktree-manager's `packages.<system>.hooks-plugin`";
+          description = "The Claude Code plugin whose `scripts/disk-floor.sh --warn` makes the dev shell's disk floor check.";
+        };
+
         devshell = mkOption {
           type = types.str;
           default = "default";
@@ -71,7 +90,7 @@ in
   );
 
   config.perSystem =
-    { config, ... }:
+    { config, pkgs, ... }:
     let
       cfg = config.worktrees;
       exe = lib.getExe cfg.package;
@@ -110,6 +129,13 @@ in
           fi
           unset __wt_root
         '';
+
+        # The disk floors as a warning; the script exits 0 whatever it finds.
+        devshell.startup.worktrees-disk-floor = lib.mkIf cfg.diskFloorWarning (
+          lib.noDepEntry ''
+            ${lib.getExe pkgs.dash} ${cfg.hooksPlugin}/scripts/disk-floor.sh --warn "''${PRJ_ROOT:-$PWD}" || :
+          ''
+        );
       };
     };
 }

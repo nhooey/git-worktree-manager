@@ -62,19 +62,23 @@ hook() {
 
 # Manifest and hooks.json -----------------------------------------------------
 
-@test "manifest and hooks.json are valid and wire only SessionStart and SubagentStop" {
+@test "manifest and hooks.json are valid and wire PreToolUse, SessionStart, and SubagentStop" {
   jq -e '.name == "git-worktree-manager-hooks" and (.version | length > 0)' \
     "$PLUGIN_ROOT/.claude-plugin/plugin.json" >/dev/null
 
-  jq -e '(.hooks | keys | sort) == ["SessionStart", "SubagentStop"]' \
+  jq -e '(.hooks | keys | sort) == ["PreToolUse", "SessionStart", "SubagentStop"]' \
+    "$PLUGIN_ROOT/hooks/hooks.json" >/dev/null
+
+  jq -e '.hooks.PreToolUse[0].matcher == "Bash"' \
     "$PLUGIN_ROOT/hooks/hooks.json" >/dev/null
 
   jq -e '.hooks.SubagentStop[0].hooks[0].async == true' \
     "$PLUGIN_ROOT/hooks/hooks.json" >/dev/null
 
-  for script in session-start.sh subagent-stop.sh hook-lib.sh; do
+  for script in disk-floor.sh session-start.sh subagent-stop.sh hook-lib.sh; do
     test -f "$PLUGIN_ROOT/scripts/$script"
   done
+  test -f "$PLUGIN_ROOT/build-launchers.txt"
 }
 
 # Missing program -------------------------------------------------------------

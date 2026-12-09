@@ -1,6 +1,18 @@
 {
-  "description": "Hooks of git-worktree-manager, each a thin caller of the git-worktree-manager binary.",
+  "description": "Hooks of git-worktree-manager: a disk floor check before every Bash command, plus thin callers of the git-worktree-manager binary.",
   "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/disk-floor.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "SessionStart": [
       {
         "hooks": [

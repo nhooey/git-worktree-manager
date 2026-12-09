@@ -78,6 +78,9 @@
               pkgs.ps
             ];
 
+            # On macOS, /bin/df starts in about half the time of coreutils' df.
+            floorDf = if pkgs.stdenv.hostPlatform.isDarwin then "/bin/df" else lib.getExe' pkgs.coreutils "df";
+
             # The crate. crane reads its name and version from Cargo.toml, and
             # builds its dependencies once for every check below. The source
             # is the cargo files, the JSON fixtures under src/ and every
@@ -108,6 +111,7 @@
                 perSystem = _: {
                   worktrees = worktreesCfg // {
                     package = config.packages.default;
+                    hooksPlugin = config.packages.hooks-plugin;
                   };
                 };
               }).devShells.${system}.default;
@@ -165,6 +169,11 @@
                     substituteInPlace $out/scripts/hook-lib.sh \
                       --replace-fail 'WT_JQ=jq' 'WT_JQ=${lib.getExe pkgs.jq}' \
                       --replace-fail 'WT_GIT=git' 'WT_GIT=${lib.getExe pkgs.git}'
+                    substituteInPlace $out/scripts/disk-floor.sh \
+                      --replace-fail 'WT_JQ=jq' 'WT_JQ=${lib.getExe pkgs.jq}' \
+                      --replace-fail 'WORKTREES_FLOOR_DF:-df}' 'WORKTREES_FLOOR_DF:-${floorDf}}'
+                    substituteInPlace $out/hooks/hooks.json \
+                      --replace-fail '"command": "sh ' '"command": "${lib.getExe pkgs.dash} '
                   '';
             };
 
@@ -204,6 +213,8 @@
                     nativeBuildInputs = [
                       pkgs.bash
                       pkgs.bats
+                      pkgs.coreutils
+                      pkgs.gawk
                       pkgs.git
                       pkgs.jq
                       pkgs.shellcheck
@@ -214,6 +225,8 @@
                     export TMPDIR=$PWD/tmp
                     mkdir -p "$TMPDIR"
                     PLUGIN_ROOT=${config.packages.hooks-plugin} bats ${./tests/plugin}/hooks.bats
+                    PLUGIN_ROOT=${config.packages.hooks-plugin} DISK_FLOOR_SH=${lib.getExe pkgs.dash} \
+                      DISK_FLOOR_MAX_US=50000 bats ${./tests/plugin}/disk-floor.bats
                     touch $out
                   '';
 
@@ -355,6 +368,29 @@
                       eval "${cachesTestShell.shellHook}"
                       test "$CARGO_TARGET_DIR" = "/custom/target"
                     )
+
+                    # Dev shell warns on stderr when below the build floor and still succeeds;
+                    # silent when above both floors.
+                    warn_err=$(
+                      cd "$workdir/repo"
+                      export PRJ_ROOT="$workdir/repo"
+                      export WORKTREES_FLOOR_BUILD_GB=999999999
+                      export WORKTREES_FLOOR_CLEANUP_ONLY_GB=1
+                      eval "${reportTestShell.shellHook}" 2>&1 >/dev/null
+                    )
+                    printf '%s' "$warn_err" | grep -q "below the 999999999 GB build floor"
+
+                    ok_err=$(
+                      cd "$workdir/repo"
+                      export PRJ_ROOT="$workdir/repo"
+                      export WORKTREES_FLOOR_BUILD_GB=1
+                      export WORKTREES_FLOOR_CLEANUP_ONLY_GB=0
+                      eval "${reportTestShell.shellHook}" 2>&1 >/dev/null
+                    )
+                    if printf '%s' "$ok_err" | grep -q "below the"; then
+                      echo "unexpected disk floor warning: $ok_err" >&2
+                      exit 1
+                    fi
 
                     touch "$out"
                   '';
