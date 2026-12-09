@@ -118,8 +118,17 @@ pub fn claude_agent_id(lock: &Lock) -> Option<&str> {
 }
 
 /// Whether `lock` is Claude Code's lock for the agent named by `agent_id`.
+///
+/// Accepts both `<id>` and `agent-<id>` on either side, since Claude Code
+/// writes `claude agent agent-<id>` while the `SubagentStop` event carries
+/// `<id>`.
 pub fn matches_claude_agent_id(lock: &Lock, agent_id: &str) -> bool {
-    claude_agent_id(lock) == Some(agent_id)
+    let Some(locked_id) = claude_agent_id(lock) else {
+        return false;
+    };
+    let locked_bare = locked_id.strip_prefix("agent-").unwrap_or(locked_id);
+    let wanted_bare = agent_id.strip_prefix("agent-").unwrap_or(agent_id);
+    !wanted_bare.is_empty() && locked_bare == wanted_bare
 }
 
 /// Whether `lock` is Claude Code's lock for the same agent that `who` names.

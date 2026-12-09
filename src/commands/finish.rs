@@ -172,6 +172,7 @@ pub fn run(args: &Args, system: &mut impl System) -> Result<Status, Failure> {
                 EventKind::LockRelease {
                     worktree: worktree.clone(),
                     previous_reason: Some(lock.lock.reason.clone()),
+                    by: None,
                 },
             );
             reread = true;

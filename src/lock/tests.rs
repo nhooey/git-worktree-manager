@@ -54,3 +54,24 @@ fn test_alive() {
     assert_eq!(alive(&since, Some(second(1100))), Some(false));
     assert_eq!(alive(&read("neil since 2026-11-18T09:12:00Z"), None), None);
 }
+
+#[test]
+fn test_matches_claude_agent_id() {
+    let prefixed = read("claude agent agent-a1b2 (pid 93171 start 1794993120000)");
+    assert!(matches_claude_agent_id(&prefixed, "a1b2"));
+    assert!(matches_claude_agent_id(&prefixed, "agent-a1b2"));
+    assert!(!matches_claude_agent_id(&prefixed, "a1b3"));
+    assert!(!matches_claude_agent_id(&prefixed, ""));
+    assert!(!matches_claude_agent_id(&prefixed, "agent-"));
+
+    let bare = read("claude agent a1 (pid 111 start 2026-11-19T09:00:00Z)");
+    assert!(matches_claude_agent_id(&bare, "a1"));
+    assert!(matches_claude_agent_id(&bare, "agent-a1"));
+    assert!(!matches_claude_agent_id(&bare, "a2"));
+
+    let human = read("neil since 2026-11-18T09:12:00Z");
+    assert!(!matches_claude_agent_id(&human, "neil"));
+
+    let other = read("busy");
+    assert!(!matches_claude_agent_id(&other, "busy"));
+}

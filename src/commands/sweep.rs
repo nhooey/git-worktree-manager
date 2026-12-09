@@ -22,8 +22,12 @@ pub struct Args {
     pub unattended: bool,
     /// Start an unattended sweep detached when last-sweep.json is absent or
     /// over an hour old, and print one attention line when anything waits
-    #[arg(long, conflicts_with_all = ["unattended", "dry_run", "repositories", "size"])]
+    #[arg(long, conflicts_with_all = ["unattended", "notice", "dry_run", "repositories", "size"])]
     pub backstop: bool,
+    /// Print one attention line from last-sweep.json when anything waits,
+    /// without scanning git or starting a sweep
+    #[arg(long, conflicts_with_all = ["unattended", "backstop", "dry_run", "repositories", "size"])]
+    pub notice: bool,
     #[command(flatten)]
     pub dry_run: DryRunArg,
     #[command(flatten)]
@@ -44,6 +48,10 @@ pub struct Args {
 pub fn run(args: &Args, system: &mut impl System) -> Result<Status, Failure> {
     if args.backstop {
         sweep::backstop::run(system, args.repository.repository.as_deref())?;
+        return Ok(Status::Done);
+    }
+    if args.notice {
+        sweep::backstop::notice(system, args.repository.repository.as_deref())?;
         return Ok(Status::Done);
     }
     let request = Request {

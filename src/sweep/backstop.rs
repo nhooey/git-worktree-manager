@@ -108,6 +108,36 @@ pub fn attention_notice(repo_name: &str, report: &Report) -> Option<String> {
     ))
 }
 
+/// Reads `last-sweep.json` for one repository and prints its one-line
+/// attention notice when anything waits on a person, without scanning git or
+/// starting a sweep.
+pub fn notice(system: &mut impl System, repository: Option<&Path>) -> Result<(), Failure> {
+    let source = match repository {
+        Some(path) => Source::Repository(path),
+        None => Source::Here,
+    };
+    let target = targets(system, source, None)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| Failure::unreadable("no repository target"))?;
+    let located = read::located(system, &target)?;
+    let state = state_dir(system, &located.common_dir)?;
+    let last_sweep_path = state.join(LAST_SWEEP_FILE);
+
+    let report: Option<Report> = system
+        .read_file(&last_sweep_path)?
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+
+    if let Some(parsed) = &report {
+        let name = repository_name(&located.common_dir);
+        if let Some(line) = attention_notice(&name, parsed) {
+            system.print(&line)?;
+        }
+    }
+
+    Ok(())
+}
+
 /// Runs the backstop check for one repository: prints the one-line attention
 /// notice from `last-sweep.json` when anything waits on a person, and starts
 /// `sweep --unattended` detached when `last-sweep.json` is absent or older

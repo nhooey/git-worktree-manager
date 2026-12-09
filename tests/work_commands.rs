@@ -164,7 +164,11 @@ fn test_release_prints_verdicts_and_respects_if_claude_agent() {
     assert_eq!(kept_json["action"], "keep");
 
     // Matching --if-claude-agent unlocks it and reports removable.
-    let released = s.run(&["release", "--if-claude-agent", "a1"], Some(&landed), &[]);
+    let released = s.run(
+        &["release", "--if-claude-agent", "a1", "--by", "SubagentStop"],
+        Some(&landed),
+        &[],
+    );
     assert_eq!(released.code, 0, "{}{}", released.stderr, released.stdout);
     assert!(
         released
@@ -172,6 +176,125 @@ fn test_release_prints_verdicts_and_respects_if_claude_agent() {
             .contains("verdict: removable at the next sweep"),
         "{}",
         released.stdout
+    );
+    let logged = events(&s, &repo);
+    assert!(
+        logged
+            .iter()
+            .any(|e| e["event"] == "lock-release" && e["by"] == "SubagentStop"),
+        "{logged:#?}"
+    );
+
+    // Claude Code's `claude agent agent-<id>` lock matches bare `<id>`, keeps
+    // the subagent's commit, and leaves human locks untouched.
+    let agent_wt = s.add_worktree(&repo, "agent-sub1");
+    let commit = s.commit(&agent_wt, "agent.txt", "from subagent\n");
+    s.git(
+        &repo,
+        &[
+            "worktree",
+            "lock",
+            "--reason",
+            "claude agent agent-sub1 (pid 222 start 2026-11-19T09:00:00Z)",
+            &agent_wt,
+        ],
+    );
+    let sub_rel = s.run(
+        &[
+            "release",
+            "--if-claude-agent",
+            "sub1",
+            "--by",
+            "SubagentStop",
+            "--format",
+            "json",
+        ],
+        Some(&agent_wt),
+        &[],
+    );
+    assert_eq!(sub_rel.code, 0, "{}{}", sub_rel.stderr, sub_rel.stdout);
+    let sub_json: Value = serde_json::from_str(&sub_rel.stdout).expect("JSON");
+    assert_eq!(sub_json["released"], true);
+    assert_eq!(s.git(&agent_wt, &["rev-parse", "HEAD"]).trim(), commit);
+
+    // Human lock stays locked when --if-claude-agent is passed.
+    s.git(
+        &repo,
+        &[
+            "worktree",
+            "lock",
+            "--reason",
+            "neil since 2026-11-19T09:00:00Z",
+            &agent_wt,
+        ],
+    );
+    let human_kept = s.run(
+        &["release", "--if-claude-agent", "sub1", "--format", "json"],
+        Some(&agent_wt),
+        &[],
+    );
+    assert_eq!(
+        human_kept.code, 0,
+        "{}{}",
+        human_kept.stderr, human_kept.stdout
+    );
+    let human_json: Value = serde_json::from_str(&human_kept.stdout).expect("JSON");
+    assert_eq!(human_json["released"], false);
+    assert_eq!(
+        human_json["previous_reason"],
+        "neil since 2026-11-19T09:00:00Z"
+    );
+
+    // `sweep --notice` prints one attention line from last-sweep.json without
+    // scanning git or starting a sweep, and prints nothing when absent.
+    let before_notice = s.run(
+        &["sweep", "--notice", "--repository", &repo],
+        Some(&repo),
+        &[],
+    );
+    assert_eq!(
+        before_notice.code, 0,
+        "{}{}",
+        before_notice.stderr, before_notice.stdout
+    );
+    assert!(before_notice.stdout.is_empty(), "{}", before_notice.stdout);
+
+    // Write a last-sweep.json with a locked-landed attention item.
+    s.git(&repo, &["config", "worktreeManager.lockReport", "0s"]);
+    let landed_locked = s.add_worktree(&repo, "landed-locked");
+    s.git(
+        &repo,
+        &[
+            "worktree",
+            "lock",
+            "--reason",
+            "alice since 2026-01-01T00:00:00Z",
+            &landed_locked,
+        ],
+    );
+    let swept = s.run(
+        &["sweep", "--unattended", "--repository", &repo],
+        Some(&repo),
+        &[],
+    );
+    assert_eq!(swept.code, 0, "{}{}", swept.stderr, swept.stdout);
+
+    let after_notice = s.run(
+        &["sweep", "--notice", "--repository", &repo],
+        Some(&repo),
+        &[],
+    );
+    assert_eq!(
+        after_notice.code, 0,
+        "{}{}",
+        after_notice.stderr, after_notice.stdout
+    );
+    assert!(
+        after_notice
+            .stdout
+            .contains("1 landed worktree locked over a day"),
+        "{}",
+        after_notice.stdout
     );
 
     // Unlanded worktree: releasing via --worktree prints kept verdict with not-landed reason.

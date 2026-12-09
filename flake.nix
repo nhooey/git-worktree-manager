@@ -143,6 +143,29 @@
                 }
               );
               default = config.packages.${crate.pname};
+
+              # The Claude Code plugin `git-worktree-manager-hooks`: plugin/
+              # with its scripts' jq and git as store paths. Exposes
+              # `passthru.claudePluginName` and `passthru.version` for
+              # agent-plugins-nixpkgs' `mkMarketplace`.
+              hooks-plugin =
+                let
+                  manifest = lib.importJSON ./plugin/.claude-plugin/plugin.json;
+                in
+                pkgs.runCommand "claude-plugin-${manifest.name}-${manifest.version}"
+                  {
+                    passthru = {
+                      claudePluginName = manifest.name;
+                      inherit (manifest) version;
+                    };
+                  }
+                  ''
+                    cp -r ${./plugin} $out
+                    chmod -R u+w $out
+                    substituteInPlace $out/scripts/hook-lib.sh \
+                      --replace-fail 'WT_JQ=jq' 'WT_JQ=${lib.getExe pkgs.jq}' \
+                      --replace-fail 'WT_GIT=git' 'WT_GIT=${lib.getExe pkgs.git}'
+                  '';
             };
 
             checks = {
@@ -171,6 +194,28 @@
                   cargoClippyExtraArgs = "--all-targets -- --deny warnings";
                 }
               );
+
+              # The built plugin's hook scripts: shellcheck, then
+              # tests/plugin/hooks.bats with a stub `git-worktree-manager`
+              # over temporary repositories.
+              hooks-plugin =
+                pkgs.runCommand "git-worktree-manager-hooks-plugin-check"
+                  {
+                    nativeBuildInputs = [
+                      pkgs.bash
+                      pkgs.bats
+                      pkgs.git
+                      pkgs.jq
+                      pkgs.shellcheck
+                    ];
+                  }
+                  ''
+                    shellcheck -x -P SCRIPTDIR ${config.packages.hooks-plugin}/scripts/*.sh
+                    export TMPDIR=$PWD/tmp
+                    mkdir -p "$TMPDIR"
+                    PLUGIN_ROOT=${config.packages.hooks-plugin} bats ${./tests/plugin}/hooks.bats
+                    touch $out
+                  '';
 
               dev-shell-module =
                 pkgs.runCommand "dev-shell-module-check"

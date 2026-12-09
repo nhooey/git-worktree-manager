@@ -71,6 +71,9 @@ pub enum EventKind {
     LockRelease {
         worktree: PathBuf,
         previous_reason: Option<String>,
+        /// Who released the lock, when `--by` named a caller such as a hook.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
     },
     /// A branch recreated by `recover`.
     Recover {
