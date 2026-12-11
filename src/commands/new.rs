@@ -9,10 +9,12 @@ use crate::cli::{DefaultBranchArg, Format, FormatArg, RepositoryArg};
 use crate::commands::{Status, append_event, print_json, resolve_who};
 use crate::locate::Reach;
 use crate::lock;
+use crate::model::Note;
 use crate::model::event::EventKind;
-use crate::model::ids::CommandName;
+use crate::model::ids::{AttentionCode, CommandName};
 use crate::model::report::SCHEMA;
 use crate::read;
+use crate::rules::attention;
 use crate::system::{Failure, System, args};
 use crate::targets::{Source, Target, targets};
 
@@ -46,6 +48,8 @@ pub struct Report {
     pub branch: String,
     pub from: String,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<Note<AttentionCode>>,
 }
 
 /// Default worktree folder `<checkout>.worktrees/<branch>`.
@@ -76,6 +80,10 @@ pub fn run(args_in: &Args, system: &mut impl System) -> Result<Status, Failure> 
         ..target
     };
     let facts = read::repository(system, &target, false)?;
+    let warnings = attention::stale_main(&facts);
+    for warning in &warnings {
+        system.warn(&format!("warning: {}", warning.detail));
+    }
     let from = match &args_in.from {
         Some(reference) => reference.clone(),
         None => facts
@@ -136,6 +144,7 @@ pub fn run(args_in: &Args, system: &mut impl System) -> Result<Status, Failure> 
         branch: args_in.branch.clone(),
         from,
         reason,
+        warnings,
     };
     match args_in.format.format {
         Format::Text => system.print(&format!("{}\n", worktree.display()))?,

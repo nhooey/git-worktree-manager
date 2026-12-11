@@ -1,7 +1,7 @@
 //! What a person must settle, as codes on a worktree or a branch.
 
 use crate::model::Note;
-use crate::model::facts::LockFacts;
+use crate::model::facts::{BranchFacts, DefaultFacts, LockFacts, RepositoryFacts, WorktreeFacts};
 use crate::model::ids::{AttentionCode, BranchState, TestName};
 use crate::model::report::TestResult;
 use crate::rules::age;
@@ -24,7 +24,7 @@ pub struct BranchAttention {
     pub check: fn(&BranchSubject<'_>, BranchState) -> Option<String>,
 }
 
-pub static WORKTREE_ATTENTION: [WorktreeAttention; 3] = [
+pub static WORKTREE_ATTENTION: [WorktreeAttention; 5] = [
     WorktreeAttention {
         code: AttentionCode::Uncommitted,
         when: "a linked worktree with uncommitted changes",
@@ -61,6 +61,32 @@ pub static WORKTREE_ATTENTION: [WorktreeAttention; 3] = [
                 .iter()
                 .find(|t| t.name == TestName::Working && !t.ok)
                 .map(|t| t.detail.clone())
+        },
+    },
+    WorktreeAttention {
+        code: AttentionCode::MainOnMergedBranch,
+        when: "the main checkout parked on a merged feature branch",
+        check: |s, _| {
+            let default = s.repository.default.as_ref()?;
+            let branch = s
+                .worktree
+                .branch
+                .as_deref()
+                .and_then(|name| s.repository.branches.iter().find(|b| b.name == name));
+            main_on_merged_branch(s.worktree, branch, default)
+        },
+    },
+    WorktreeAttention {
+        code: AttentionCode::MainBehindDefault,
+        when: "the main checkout on the default branch behind origin/<default>",
+        check: |s, _| {
+            let default = s.repository.default.as_ref()?;
+            let branch = s
+                .worktree
+                .branch
+                .as_deref()
+                .and_then(|name| s.repository.branches.iter().find(|b| b.name == name));
+            main_behind_default(s.worktree, branch, default)
         },
     },
 ];
@@ -140,4 +166,90 @@ pub fn branch(subject: &BranchSubject<'_>, state: BranchState) -> Vec<Note<Atten
         .iter()
         .filter_map(|a| (a.check)(subject, state).map(|detail| Note::new(a.code, detail)))
         .collect()
+}
+
+/// Detail when the main checkout is parked on a merged (or content-landed)
+/// non-default branch.
+fn main_on_merged_branch(
+    worktree: &WorktreeFacts,
+    branch: Option<&BranchFacts>,
+    default: &DefaultFacts,
+) -> Option<String> {
+    if !worktree.main {
+        return None;
+    }
+    let checked_out = worktree
+        .branch
+        .as_deref()
+        .filter(|name| *name != default.branch)?;
+    let merged = worktree.head.as_ref().and_then(|h| h.merged) == Some(true)
+        || branch.and_then(|b| b.content_landed) == Some(true);
+    merged.then(|| {
+        format!(
+            "main checkout is parked on merged feature branch {checked_out} (default is {})",
+            default.branch
+        )
+    })
+}
+
+/// Detail when the main checkout is on the default branch behind
+/// `origin/<default>`.
+fn main_behind_default(
+    worktree: &WorktreeFacts,
+    branch: Option<&BranchFacts>,
+    default: &DefaultFacts,
+) -> Option<String> {
+    if !worktree.main {
+        return None;
+    }
+    if worktree.branch.as_deref() != Some(default.branch.as_str()) {
+        return None;
+    }
+    let head = worktree.head.as_ref()?;
+    if head.merged != Some(true) || head.oid == default.oid {
+        return None;
+    }
+    let behind = branch
+        .and_then(|b| b.upstream.as_ref())
+        .filter(|u| !u.gone && u.reference == default.reference && u.behind > 0)
+        .map(|u| u.behind);
+    let detail = match behind {
+        Some(1) => format!(
+            "main checkout on {} is 1 commit behind origin/{}",
+            default.branch, default.branch
+        ),
+        Some(n) => format!(
+            "main checkout on {} is {n} commits behind origin/{}",
+            default.branch, default.branch
+        ),
+        None => format!(
+            "main checkout on {} is behind origin/{}",
+            default.branch, default.branch
+        ),
+    };
+    Some(detail)
+}
+
+/// Preflight warnings for a stale main checkout: parked on a merged feature
+/// branch or behind `origin/<default>`.
+pub fn stale_main(facts: &RepositoryFacts) -> Vec<Note<AttentionCode>> {
+    let Some(default) = facts.default.as_ref() else {
+        return Vec::new();
+    };
+    let Some(main) = facts.worktrees.iter().find(|w| w.main) else {
+        return Vec::new();
+    };
+    let branch = main
+        .branch
+        .as_deref()
+        .and_then(|name| facts.branches.iter().find(|b| b.name == name));
+    [
+        main_on_merged_branch(main, branch, default)
+            .map(|detail| Note::new(AttentionCode::MainOnMergedBranch, detail)),
+        main_behind_default(main, branch, default)
+            .map(|detail| Note::new(AttentionCode::MainBehindDefault, detail)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }

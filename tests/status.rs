@@ -123,6 +123,58 @@ fn test_a_landed_worktree_is_removed_and_its_branch_deleted() {
 }
 
 #[test]
+fn test_status_flags_main_checkout_on_merged_feature_branch() {
+    let s = Sandbox::new();
+    let repo = s.cloned();
+    // Create a feature branch, merge it into origin/main, and leave main checkout parked on it.
+    s.git(&repo, &["checkout", "--quiet", "-b", "merged-feat"]);
+    s.commit(&repo, "feat.txt", "feat\n");
+    s.git(&repo, &["push", "--quiet", "origin", "merged-feat:main"]);
+    s.git(&repo, &["fetch", "--quiet", "origin"]);
+
+    let report = status(&s, &["--repository", &repo], 0);
+    let main_wt = worktree(&report["repositories"][0], &repo);
+    assert_eq!(codes(&main_wt["attention"]), ["main-on-merged-branch"]);
+
+    let text = s.run(&["status", "--repository", &repo], None, &[]);
+    assert_eq!(text.code, 0, "{}", text.stderr);
+    assert!(
+        text.stdout.contains("attention main-on-merged-branch"),
+        "{}",
+        text.stdout
+    );
+    assert!(text.stdout.contains("merged-feat"), "{}", text.stdout);
+}
+
+#[test]
+fn test_status_flags_main_checkout_behind_origin_default() {
+    let s = Sandbox::new();
+    let repo = s.cloned();
+    // Advance origin/main from a linked worktree so the main checkout falls behind.
+    let adv = s.add_worktree(&repo, "advance");
+    s.commit(&adv, "ahead.txt", "ahead\n");
+    s.git(&adv, &["push", "--quiet", "origin", "advance:main"]);
+    s.git(&repo, &["fetch", "--quiet", "origin"]);
+
+    let report = status(&s, &["--repository", &repo], 0);
+    let main_wt = worktree(&report["repositories"][0], &repo);
+    assert_eq!(codes(&main_wt["attention"]), ["main-behind-default"]);
+
+    let text = s.run(&["status", "--repository", &repo], None, &[]);
+    assert_eq!(text.code, 0, "{}", text.stderr);
+    assert!(
+        text.stdout.contains("attention main-behind-default"),
+        "{}",
+        text.stdout
+    );
+    assert!(
+        text.stdout.contains("1 commit behind origin/main"),
+        "{}",
+        text.stdout
+    );
+}
+
+#[test]
 fn test_an_unmerged_worktree_is_kept_with_its_reasons() {
     let s = Sandbox::new();
     let c = clone(&s);

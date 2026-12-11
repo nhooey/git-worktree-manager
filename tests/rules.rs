@@ -125,6 +125,7 @@ fn main_worktree() -> WorktreeFacts {
     WorktreeFacts {
         path: "/w/repo".into(),
         main: true,
+        head: Some(commit('d', Some(true))),
         ..worktree("main")
     }
 }
@@ -1014,6 +1015,51 @@ fn test_worktree_attention() {
         }),
         [AttentionCode::Broken]
     );
+    // Main checkout parked on a merged feature branch raises MainOnMergedBranch.
+    assert_eq!(
+        attention(WorktreeFacts {
+            branch: Some("old-feat".to_owned()),
+            head: Some(commit('a', Some(true))),
+            ..main_worktree()
+        }),
+        [AttentionCode::MainOnMergedBranch]
+    );
+    // Main checkout parked on a content-landed (squash-merged) feature branch also raises it.
+    let squash_plan = plan(&with(
+        vec![WorktreeFacts {
+            branch: Some("squashed".to_owned()),
+            head: Some(commit('a', Some(false))),
+            ..main_worktree()
+        }],
+        vec![BranchFacts {
+            content_landed: Some(true),
+            ..branch("squashed")
+        }],
+    ));
+    assert_eq!(
+        reasons(&squash_plan.worktrees[0].attention),
+        [AttentionCode::MainOnMergedBranch]
+    );
+    // Main checkout on an unmerged feature branch does NOT raise MainOnMergedBranch.
+    assert_eq!(
+        attention(WorktreeFacts {
+            branch: Some("wip".to_owned()),
+            head: Some(commit('a', Some(false))),
+            ..main_worktree()
+        }),
+        []
+    );
+    // Main checkout on default branch behind origin/main raises MainBehindDefault.
+    assert_eq!(
+        attention(WorktreeFacts {
+            branch: Some("main".to_owned()),
+            head: Some(commit('a', Some(true))),
+            ..main_worktree()
+        }),
+        [AttentionCode::MainBehindDefault]
+    );
+    // Main checkout on default branch at origin/main raises no attention.
+    assert_eq!(attention(main_worktree()), []);
 }
 
 #[test]

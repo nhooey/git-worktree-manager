@@ -83,6 +83,10 @@ string_enum! {
         LockedLanded => "locked-landed",
         /// A worktree that fails `working`.
         Broken => "broken",
+        /// The main checkout is parked on a merged feature branch.
+        MainOnMergedBranch => "main-on-merged-branch",
+        /// The main checkout is behind `origin/<default>`.
+        MainBehindDefault => "main-behind-default",
         /// A `local-only` branch older than `localOnlyReport`.
         LocalOnlyOld => "local-only-old",
         Diverged => "diverged",
