@@ -60,7 +60,7 @@ pub enum Command {
     Archive(commands::archive::Command),
     /// Delete a worktree's build output, inside it and under the build root
     Clean(commands::clean::Args),
-    /// Print the build root's export lines, and do nothing else
+    /// Print the build root's export lines and ensure hooks, local config and backstop sweep
     Env(commands::env::Args),
     /// Copy settings into a new worktree and allow its .envrc
     Provision(commands::provision::Args),

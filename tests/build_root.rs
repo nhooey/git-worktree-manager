@@ -75,15 +75,13 @@ fn bare_with_worktree(s: &Sandbox) -> (String, String) {
 // env -------------------------------------------------------------------------
 
 #[test]
-fn test_env_prints_the_exports_and_writes_nothing() {
+fn test_env_prints_the_exports_and_does_not_create_build_root() {
     let s = Sandbox::new();
     let repo = s.repo(&[("Cargo.toml", "[package]\n")]);
     let wt = s.add_worktree(&repo, "feat");
-    let before = snapshot(&s.tmp);
     let ran = s.run(&["env"], Some(&wt), &[]);
     let json = s.run_json(&["env", "--shell", "fish"], Some(&wt), 0);
     let fish = s.run(&["env", "--shell", "fish"], Some(&wt), &[]);
-    assert_eq!(snapshot(&s.tmp), before, "env changed the sandbox");
     assert!(!exists(&s.var("XDG_CACHE_HOME")), "env made the build root");
 
     assert_eq!((ran.code, ran.stderr.as_str()), (0, ""));
@@ -111,19 +109,177 @@ fn test_env_prints_the_exports_and_writes_nothing() {
 }
 
 #[test]
-fn test_env_outside_a_repository_prints_nothing_and_exits_1() {
+fn test_env_outside_a_repository_is_a_silent_noop() {
     let s = Sandbox::new();
     let plain = join(&s.tmp, "plain");
     fs::create_dir_all(&plain).expect("a folder");
+    let before = snapshot(&s.tmp);
     for args in [&["env"][..], &["env", "--format", "json"]] {
         let ran = s.run(args, Some(&plain), &[]);
-        assert_eq!((ran.code, ran.stdout.as_str()), (1, ""), "{args:?}");
-        assert!(
-            ran.stderr.contains("is not in a repository"),
-            "{}",
-            ran.stderr
+        assert_eq!(
+            (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
+            (0, "", ""),
+            "{args:?}"
         );
     }
+    assert_eq!(snapshot(&s.tmp), before, "env outside a repo wrote files");
+}
+
+#[test]
+fn test_env_auto_detects_markers_including_nested_swift_package() {
+    let s = Sandbox::new();
+    let repo = s.repo(&[
+        ("Cargo.toml", "[package]\n"),
+        ("deps.edn", "{}\n"),
+        ("package.json", "{}\n"),
+        ("apps/macos/Studio/Package.swift", "// swift\n"),
+    ]);
+    let json = s.run_json(&["env"], Some(&repo), 0);
+    assert_eq!(
+        json["languages"],
+        serde_json::json!(["rust", "swift", "javascript", "clojure"])
+    );
+    let names: Vec<&str> = json["exports"]
+        .as_array()
+        .expect("exports")
+        .iter()
+        .filter_map(|e| e["name"].as_str())
+        .collect();
+    assert!(names.contains(&"CARGO_BUILD_BUILD_DIR"), "{names:?}");
+    assert!(names.contains(&"CARGO_TARGET_DIR"), "{names:?}");
+    assert!(names.contains(&"CLANG_MODULE_CACHE_PATH"), "{names:?}");
+    assert!(
+        names.contains(&build_root::dir_variable().as_str()),
+        "{names:?}"
+    );
+}
+
+#[test]
+fn test_env_preserves_existing_user_cache_variables() {
+    let s = Sandbox::new();
+    let repo = s.repo(&[("Cargo.toml", "[package]\n"), ("Package.swift", "//\n")]);
+    let ran = s.run(
+        &["env"],
+        Some(&repo),
+        &[
+            ("CARGO_TARGET_DIR", "/custom/cargo-target"),
+            ("CLANG_MODULE_CACHE_PATH", "/custom/clang-modules"),
+        ],
+    );
+    assert_eq!((ran.code, ran.stderr.as_str()), (0, ""));
+    assert!(
+        !ran.stdout.contains("CARGO_TARGET_DIR="),
+        "overwrote CARGO_TARGET_DIR: {}",
+        ran.stdout
+    );
+    assert!(
+        !ran.stdout.contains("CLANG_MODULE_CACHE_PATH="),
+        "overwrote CLANG_MODULE_CACHE_PATH: {}",
+        ran.stdout
+    );
+    assert!(
+        ran.stdout.contains("export CARGO_BUILD_BUILD_DIR="),
+        "missing non-conflicting var: {}",
+        ran.stdout
+    );
+}
+
+#[test]
+fn test_env_installs_hooks_and_local_config_idempotently() {
+    let s = Sandbox::new();
+    let repo = s.cloned();
+    let first = s.run(&["env"], Some(&repo), &[]);
+    assert_eq!((first.code, first.stderr.as_str()), (0, ""));
+
+    // Hooks are installed and executable, and local git config is set.
+    let hooks_dir = join(&repo, ".git/hooks");
+    for hook in ["reference-transaction", "post-checkout", "post-rewrite"] {
+        let path = join(&hooks_dir, hook);
+        let meta = fs::metadata(&path).unwrap_or_else(|e| panic!("missing {path}: {e}"));
+        assert!(meta.permissions().mode() & 0o111 != 0, "{path} not exec");
+    }
+    assert_eq!(
+        s.git(
+            &repo,
+            &["config", "--local", "--get", "remote.origin.prune"]
+        )
+        .trim(),
+        "true"
+    );
+    assert_eq!(
+        s.git(
+            &repo,
+            &["config", "--local", "--get", "worktreeManager.unattended"]
+        )
+        .trim(),
+        "report"
+    );
+
+    // Wait briefly for the detached backstop sweep to write last-sweep.json.
+    let state_root = s.var("XDG_STATE_HOME");
+    let mut found_last_sweep = false;
+    for _ in 0..50 {
+        if exists(&state_root)
+            && snapshot(&state_root)
+                .keys()
+                .any(|p| p.file_name().and_then(|n| n.to_str()) == Some("last-sweep.json"))
+        {
+            found_last_sweep = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(
+        found_last_sweep,
+        "backstop sweep did not write last-sweep.json"
+    );
+
+    // Record mtimes of hooks and .git/config; a second run must not touch them.
+    let mtime = |p: &str| fs::metadata(p).expect("meta").modified().expect("mtime");
+    let config_path = join(&repo, ".git/config");
+    let before_mtimes: Vec<SystemTime> = [
+        join(&hooks_dir, "reference-transaction"),
+        join(&hooks_dir, "post-checkout"),
+        join(&hooks_dir, "post-rewrite"),
+        config_path.clone(),
+    ]
+    .iter()
+    .map(|p| mtime(p))
+    .collect();
+
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let second = s.run(&["env"], Some(&repo), &[]);
+    assert_eq!((second.code, second.stderr.as_str()), (0, ""));
+
+    let after_mtimes: Vec<SystemTime> = [
+        join(&hooks_dir, "reference-transaction"),
+        join(&hooks_dir, "post-checkout"),
+        join(&hooks_dir, "post-rewrite"),
+        config_path,
+    ]
+    .iter()
+    .map(|p| mtime(p))
+    .collect();
+    assert_eq!(
+        before_mtimes, after_mtimes,
+        "second env run rewrote hooks or config"
+    );
+
+    // An existing worktreeManager.unattended = sweep value is preserved.
+    s.git(
+        &repo,
+        &["config", "--local", "worktreeManager.unattended", "sweep"],
+    );
+    let third = s.run(&["env"], Some(&repo), &[]);
+    assert_eq!((third.code, third.stderr.as_str()), (0, ""));
+    assert_eq!(
+        s.git(
+            &repo,
+            &["config", "--local", "--get", "worktreeManager.unattended"]
+        )
+        .trim(),
+        "sweep"
+    );
 }
 
 #[test]
@@ -515,6 +671,19 @@ fn built() -> Built {
     s.write(&join(&build_dir, "target/debug/app"), "x\n");
     let main_build_dir = exported(&s, &repo, &build_root::dir_variable());
     s.write(&join(&main_build_dir, "target/app"), "main's\n");
+    // Wait for any detached backstop sweep started by `env` to finish so
+    // subsequent `--dry-run` snapshots don't race with `sweep.lock` / `last-sweep.json`.
+    let state_root = s.var("XDG_STATE_HOME");
+    for _ in 0..50 {
+        if exists(&state_root)
+            && snapshot(&state_root)
+                .keys()
+                .any(|p| p.file_name().and_then(|n| n.to_str()) == Some("last-sweep.json"))
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     Built {
         s,
         repo,
@@ -698,10 +867,8 @@ fn test_a_bare_repository_has_no_worktree_for_any_command() {
     let s = Sandbox::new();
     let (bare, _) = bare_with_worktree(&s);
     for args in [
-        vec!["env"],
         vec!["provision", bare.as_str()],
         vec!["clean", bare.as_str()],
-        vec!["env", "--format", "json"],
     ] {
         let ran = s.run(&args, Some(&bare), &[]);
         assert_eq!((ran.code, ran.stdout.as_str()), (1, ""), "{args:?}");
@@ -709,6 +876,14 @@ fn test_a_bare_repository_has_no_worktree_for_any_command() {
             ran.stderr.contains("is not in a worktree"),
             "{}",
             ran.stderr
+        );
+    }
+    for args in [vec!["env"], vec!["env", "--format", "json"]] {
+        let ran = s.run(&args, Some(&bare), &[]);
+        assert_eq!(
+            (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
+            (0, "", ""),
+            "{args:?}"
         );
     }
 }

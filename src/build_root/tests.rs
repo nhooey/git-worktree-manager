@@ -299,6 +299,38 @@ fn test_languages_are_detected_from_the_root_folders_names() {
 }
 
 #[test]
+fn test_detect_in_worktree_finds_nested_swift_package() {
+    use crate::system::{Fake, FakeFile};
+
+    let wt = PathBuf::from("/w/monorepo");
+    let file = |bytes: &[u8]| FakeFile::File {
+        bytes: bytes.to_vec(),
+        modified: None,
+        executable: false,
+    };
+    let mut fake = Fake::new("2026-11-19T10:00:00Z".parse().expect("ts"));
+    fake.files
+        .insert(wt.join("Cargo.toml"), file(b"[package]\n"));
+    fake.files.insert(wt.join("package.json"), file(b"{}\n"));
+    fake.files.insert(wt.join("deps.edn"), file(b"{}\n"));
+    fake.files.insert(
+        wt.join("apps/macos/MyApp/Package.swift"),
+        file(b"// swift-tools-version: 6.0\n"),
+    );
+
+    let detected = detect_in_worktree(&fake, &wt).expect("detect");
+    assert_eq!(
+        detected,
+        vec![
+            Language::Rust,
+            Language::Swift,
+            Language::Javascript,
+            Language::Clojure,
+        ]
+    );
+}
+
+#[test]
 fn test_languages_are_read_by_name_or_alias_in_any_case() {
     assert_eq!(
         parse_languages("Rust, ts  tofu,,C++ rust\tbabashka"),

@@ -360,24 +360,25 @@ fn emit_report(
     Ok(if failed { Status::Failed } else { Status::Done })
 }
 
-fn run_install(args: &InstallArgs, system: &mut impl System) -> Result<Status, Failure> {
-    let (common_dir, config) = repository_common_and_config(
-        system,
-        &args.repository,
-        args.default_branch.default_branch.as_deref(),
-    )?;
+/// Installs the three git hook shims and registers the indirect Nix GC root
+/// idempotently for the repository whose common git directory is `common_dir`.
+pub fn install_for_common_dir(
+    system: &mut impl System,
+    common_dir: &Path,
+    config: &read::HookConfig,
+    dry_run: bool,
+) -> Result<Report, Failure> {
     let hooks_dir = install::resolve_hooks_dir(
-        &common_dir,
+        common_dir,
         config.hooks_path.as_deref(),
         system.environment().home().as_deref(),
     )
     .map_err(Failure::unreadable)?;
-    let state_dir = names::state_dir(system.environment(), &common_dir)
+    let state_dir = names::state_dir(system.environment(), common_dir)
         .ok_or_else(|| Failure::unreadable("HOME is unset, so the state folder has no place"))?;
     let log = state_dir.join(EVENTS_FILE);
     let program = system.executable()?;
     let default_ref = config.default_ref.as_deref().unwrap_or("");
-    let dry_run = args.dry_run.dry_run;
 
     let hooks = HookKind::ALL
         .iter()
@@ -419,7 +420,7 @@ fn run_install(args: &InstallArgs, system: &mut impl System) -> Result<Status, F
         })
         .collect::<Result<Vec<_>, Failure>>()?;
 
-    let gc_root_path = install::gc_root_path(&common_dir);
+    let gc_root_path = install::gc_root_path(common_dir);
     let existing_link = system.read_link(&gc_root_path)?;
     let has_nix_store = build_root::on_path(system, "nix-store");
     let (gc_outcome, gc_detail) =
@@ -429,7 +430,7 @@ fn run_install(args: &InstallArgs, system: &mut impl System) -> Result<Status, F
                 format!("would register {}", store_path.display()),
             ),
             GcRootAction::Register(store_path) => {
-                match register_gc_root(system, &common_dir, &gc_root_path, &store_path) {
+                match register_gc_root(system, common_dir, &gc_root_path, &store_path) {
                     Ok(()) => (
                         HookOutcome::Installed,
                         format!("registered {}", store_path.display()),
@@ -444,7 +445,7 @@ fn run_install(args: &InstallArgs, system: &mut impl System) -> Result<Status, F
             GcRootAction::Skip(detail) => (HookOutcome::Skipped, detail),
         };
 
-    let report = Report {
+    Ok(Report {
         schema: SCHEMA,
         command: CommandName::HookInstall,
         dry_run,
@@ -455,7 +456,16 @@ fn run_install(args: &InstallArgs, system: &mut impl System) -> Result<Status, F
             outcome: gc_outcome,
             detail: gc_detail,
         },
-    };
+    })
+}
+
+fn run_install(args: &InstallArgs, system: &mut impl System) -> Result<Status, Failure> {
+    let (common_dir, config) = repository_common_and_config(
+        system,
+        &args.repository,
+        args.default_branch.default_branch.as_deref(),
+    )?;
+    let report = install_for_common_dir(system, &common_dir, &config, args.dry_run.dry_run)?;
     emit_report(system, args.format.format, &report)
 }
 

@@ -202,6 +202,41 @@ pub fn detect<S: AsRef<OsStr>>(names: &[S]) -> Vec<Language> {
         .collect()
 }
 
+/// Detects languages in `worktree` from root markers and common nested SwiftPM
+/// layouts (`apps/macos/*/Package.swift`), preserving [`MARKERS`] order.
+pub fn detect_in_worktree(system: &impl System, worktree: &Path) -> Result<Vec<Language>, Failure> {
+    let root_names = system.list_dir(worktree)?;
+    let mut languages = detect(&root_names);
+    if !languages.contains(&Language::Swift)
+        && root_names.iter().any(|name| name == "apps")
+        && has_nested_swift_package(system, worktree)
+    {
+        let mut combined = languages;
+        combined.push(Language::Swift);
+        languages = MARKERS
+            .iter()
+            .map(|(language, _)| *language)
+            .filter(|language| combined.contains(language))
+            .collect();
+    }
+    Ok(languages)
+}
+
+/// Whether `worktree/apps/macos/*/Package.swift` exists.
+fn has_nested_swift_package(system: &impl System, worktree: &Path) -> bool {
+    let macos = worktree.join("apps").join("macos");
+    let Ok(entries) = system.list_dir(&macos) else {
+        return false;
+    };
+    entries.into_iter().any(|entry| {
+        let package = macos.join(entry).join("Package.swift");
+        matches!(
+            system.metadata(&package).ok().flatten().map(|m| m.kind),
+            Some(FileKind::File | FileKind::Symlink)
+        )
+    })
+}
+
 /// The languages a comma- or space-separated list names, each once, by
 /// name or alias in any case; and the words that name none.
 pub fn parse_languages(text: &str) -> (Vec<Language>, Vec<String>) {
