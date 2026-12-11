@@ -37,6 +37,8 @@ fn attention_counts(report: &Report) -> Vec<(AttentionCode, usize)> {
         AttentionCode::LocalOnlyOld,
         AttentionCode::Uncommitted,
         AttentionCode::Broken,
+        AttentionCode::MainOnMergedBranch,
+        AttentionCode::MainBehindDefault,
         AttentionCode::Diverged,
         AttentionCode::UpstreamGone,
         AttentionCode::ArchiveFailed,
@@ -83,6 +85,14 @@ fn describe_count(code: AttentionCode, count: usize) -> String {
             "worktrees with uncommitted changes",
         ),
         AttentionCode::Broken => plural("broken worktree", "broken worktrees"),
+        AttentionCode::MainOnMergedBranch => plural(
+            "main checkout on a merged feature branch",
+            "main checkouts on merged feature branches",
+        ),
+        AttentionCode::MainBehindDefault => plural(
+            "main checkout behind origin default",
+            "main checkouts behind origin default",
+        ),
         AttentionCode::Diverged => plural("diverged branch", "diverged branches"),
         AttentionCode::UpstreamGone => {
             plural("branch with upstream gone", "branches with upstream gone")

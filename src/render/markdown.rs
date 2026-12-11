@@ -98,10 +98,12 @@ fn urgency(code: AttentionCode) -> u8 {
         AttentionCode::ArchiveFailed => 0,
         AttentionCode::Broken => 1,
         AttentionCode::Uncommitted => 2,
-        AttentionCode::LockedLanded => 3,
-        AttentionCode::Diverged => 4,
-        AttentionCode::UpstreamGone => 5,
-        AttentionCode::LocalOnlyOld => 6,
+        AttentionCode::MainOnMergedBranch => 3,
+        AttentionCode::MainBehindDefault => 4,
+        AttentionCode::LockedLanded => 5,
+        AttentionCode::Diverged => 6,
+        AttentionCode::UpstreamGone => 7,
+        AttentionCode::LocalOnlyOld => 8,
     }
 }
 

@@ -63,6 +63,58 @@ fn test_new_creates_locked_worktree_with_since_reason_and_logs() {
             .any(|e| e["event"] == "worktree-new" && e["branch"] == "feat-new"),
         "{logged:#?}"
     );
+    assert!(report.get("warnings").is_none(), "{report:#}");
+}
+
+#[test]
+fn test_new_warns_when_main_checkout_is_on_merged_feature_branch() {
+    let s = Sandbox::new();
+    let repo = s.cloned();
+    s.git(&repo, &["checkout", "--quiet", "-b", "old-feat"]);
+    s.commit(&repo, "feat.txt", "feat\n");
+    s.git(&repo, &["push", "--quiet", "origin", "old-feat:main"]);
+    s.git(&repo, &["fetch", "--quiet", "origin"]);
+
+    let ran = s.run(
+        &["new", "next-feat", "--who", "alice", "--format", "json"],
+        Some(&repo),
+        &[],
+    );
+    assert_eq!(ran.code, 0, "{}{}", ran.stderr, ran.stdout);
+    assert!(
+        ran.stderr
+            .contains("parked on merged feature branch old-feat"),
+        "{}",
+        ran.stderr
+    );
+    let report: Value = serde_json::from_str(&ran.stdout).expect("JSON");
+    assert_eq!(report["warnings"][0]["code"], "main-on-merged-branch");
+    assert!(exists(report["worktree"].as_str().expect("worktree path")));
+}
+
+#[test]
+fn test_new_warns_when_main_checkout_is_behind_origin_default() {
+    let s = Sandbox::new();
+    let repo = s.cloned();
+    let adv = s.add_worktree(&repo, "advance");
+    s.commit(&adv, "ahead.txt", "ahead\n");
+    s.git(&adv, &["push", "--quiet", "origin", "advance:main"]);
+    s.git(&repo, &["fetch", "--quiet", "origin"]);
+
+    let ran = s.run(
+        &["new", "fresh-feat", "--who", "alice", "--format", "json"],
+        Some(&repo),
+        &[],
+    );
+    assert_eq!(ran.code, 0, "{}{}", ran.stderr, ran.stdout);
+    assert!(
+        ran.stderr.contains("1 commit behind origin/main"),
+        "{}",
+        ran.stderr
+    );
+    let report: Value = serde_json::from_str(&ran.stdout).expect("JSON");
+    assert_eq!(report["warnings"][0]["code"], "main-behind-default");
+    assert!(exists(report["worktree"].as_str().expect("worktree path")));
 }
 
 #[test]
