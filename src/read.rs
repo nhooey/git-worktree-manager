@@ -137,6 +137,20 @@ pub fn hook_config(
     })
 }
 
+/// Reads a single repository-local git config value (`Source::Local` only)
+/// from the repository whose common git directory is `common_dir`.
+pub fn local_config(common_dir: &Path, key: &str) -> Result<Option<String>, Failure> {
+    let repository = open(common_dir)?;
+    let config = repository.config_snapshot();
+    let value = config
+        .plumbing()
+        .string_filter(key, &mut |meta: &gix::config::file::Metadata| {
+            meta.source == gix::config::Source::Local
+        })
+        .map(|value| value.to_string());
+    Ok(value)
+}
+
 /// `worktreeManager.*` from the git config of the repository whose common
 /// git directory is `common_dir`.
 pub fn settings(common_dir: &Path) -> Result<Settings, Failure> {

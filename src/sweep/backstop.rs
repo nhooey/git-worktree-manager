@@ -138,6 +138,34 @@ pub fn notice(system: &mut impl System, repository: Option<&Path>) -> Result<(),
     Ok(())
 }
 
+/// Starts `sweep --unattended` detached when `last-sweep.json` is absent or
+/// older than [`BACKSTOP_AGE`], without printing anything to standard output.
+/// Returns `true` when a detached sweep was started.
+pub fn trigger_if_stale(system: &mut impl System, common_dir: &Path) -> Result<bool, Failure> {
+    let state = state_dir(system, common_dir)?;
+    let last_sweep_path = state.join(LAST_SWEEP_FILE);
+    let now = system.now();
+
+    let report: Option<Report> = system
+        .read_file(&last_sweep_path)?
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+
+    let last_time = match &report {
+        Some(parsed) => Some(parsed.time),
+        None => system
+            .metadata(&last_sweep_path)?
+            .and_then(|meta| meta.modified),
+    };
+
+    if is_stale(last_time, now) {
+        let folder = read::folder(system, common_dir)?;
+        start_unattended(system, &folder)?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
 /// Runs the backstop check for one repository: prints the one-line attention
 /// notice from `last-sweep.json` when anything waits on a person, and starts
 /// `sweep --unattended` detached when `last-sweep.json` is absent or older
@@ -154,18 +182,10 @@ pub fn run(system: &mut impl System, repository: Option<&Path>) -> Result<(), Fa
     let located = read::located(system, &target)?;
     let state = state_dir(system, &located.common_dir)?;
     let last_sweep_path = state.join(LAST_SWEEP_FILE);
-    let now = system.now();
 
     let report: Option<Report> = system
         .read_file(&last_sweep_path)?
         .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-
-    let last_time = match &report {
-        Some(parsed) => Some(parsed.time),
-        None => system
-            .metadata(&last_sweep_path)?
-            .and_then(|meta| meta.modified),
-    };
 
     if let Some(parsed) = &report {
         let name = repository_name(&located.common_dir);
@@ -174,11 +194,7 @@ pub fn run(system: &mut impl System, repository: Option<&Path>) -> Result<(), Fa
         }
     }
 
-    if is_stale(last_time, now) {
-        let folder = read::folder(system, &located.common_dir)?;
-        start_unattended(system, &folder)?;
-    }
-
+    let _ = trigger_if_stale(system, &located.common_dir)?;
     Ok(())
 }
 
