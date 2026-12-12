@@ -7,6 +7,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -128,10 +129,81 @@ fn run_git(dir: &Path, args: &[OsString]) -> io::Result<Completed> {
     run_in(dir, OsStr::new("git"), &args, cleared())
 }
 
+static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+
 fn make_parent(path: &Path) -> Result<(), Failure> {
     path.parent().map_or(Ok(()), |parent| {
-        fs::create_dir_all(parent).map_err(|e| step_failed(&e, parent))
+        if parent.as_os_str().is_empty() {
+            Ok(())
+        } else {
+            fs::create_dir_all(parent).map_err(|e| step_failed(&e, parent))
+        }
     })
+}
+
+/// Atomically writes `bytes` to `path` via a sibling temporary file and
+/// `fs::rename`, applying `mode` before the rename when given. Non-regular
+/// existing targets (such as FIFOs) are written directly so they are not
+/// replaced.
+fn write_file_atomic(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<(), Failure> {
+    make_parent(path)?;
+    if let Ok(meta) = fs::metadata(path)
+        && !meta.is_file()
+    {
+        fs::write(path, bytes).map_err(|error| step_failed(&error, path))?;
+        if let Some(bits) = mode {
+            fs::set_permissions(path, fs::Permissions::from_mode(bits))
+                .map_err(|error| step_failed(&error, path))?;
+        }
+        return Ok(());
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = path.file_name().ok_or_else(|| {
+        Failure::step_failed(format!("{}: path has no file name", path.display()))
+    })?;
+    let pid = std::process::id();
+    let mut created = None;
+    for _ in 0..64 {
+        let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let mut tmp_name = OsString::from(".");
+        tmp_name.push(name);
+        tmp_name.push(format!(".tmp.{pid}.{seq}"));
+        let tmp_path = parent.join(tmp_name);
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+        {
+            Ok(file) => {
+                created = Some((tmp_path, file));
+                break;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(step_failed(&error, path)),
+        }
+    }
+    let (tmp_path, mut file) = created.ok_or_else(|| {
+        Failure::step_failed(format!(
+            "{}: could not allocate temporary file",
+            path.display()
+        ))
+    })?;
+    let finish = (|| -> io::Result<()> {
+        file.write_all(bytes)?;
+        if let Some(bits) = mode {
+            file.set_permissions(fs::Permissions::from_mode(bits))?;
+        }
+        drop(file);
+        fs::rename(&tmp_path, path)
+    })();
+    if let Err(error) = finish {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(step_failed(&error, path));
+    }
+    Ok(())
 }
 
 /// The lock file at `path`, opened to take `flock` on, and made with its
@@ -358,15 +430,12 @@ impl System for Real {
     }
 
     fn write_file(&mut self, path: &Path, bytes: &[u8]) -> Result<(), Failure> {
-        make_parent(path)?;
-        fs::write(path, bytes).map_err(|error| step_failed(&error, path))
+        write_file_atomic(path, bytes, None)
     }
 
     fn write_executable(&mut self, path: &Path, bytes: &[u8]) -> Result<(), Failure> {
-        self.write_file(path, bytes)?;
         // u=rwx,go=rx
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755))
-            .map_err(|error| step_failed(&error, path))
+        write_file_atomic(path, bytes, Some(0o755))
     }
 
     fn create_dir(&mut self, path: &Path) -> Result<(), Failure> {
@@ -499,5 +568,43 @@ mod tests {
             set(listed.lines().collect()),
             set(GIT_LOCAL_VARIABLES.to_vec())
         );
+    }
+
+    #[test]
+    fn test_write_file_and_executable_are_atomic_with_no_leftover_temps() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut system = Real::new(Environment::default());
+
+        let file_path = dir.path().join("last-sweep.json");
+        system.write_file(&file_path, b"{\"v\":1}\n").unwrap();
+        assert_eq!(fs::read(&file_path).unwrap(), b"{\"v\":1}\n");
+
+        // Replace existing file atomically.
+        system.write_file(&file_path, b"{\"v\":2}\n").unwrap();
+        assert_eq!(fs::read(&file_path).unwrap(), b"{\"v\":2}\n");
+
+        let exec_path = dir.path().join("post-checkout");
+        system
+            .write_executable(&exec_path, b"#!/bin/sh\nexit 0\n")
+            .unwrap();
+        assert_eq!(fs::read(&exec_path).unwrap(), b"#!/bin/sh\nexit 0\n");
+        let mode = fs::metadata(&exec_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755);
+
+        // Replace existing executable file atomically.
+        system
+            .write_executable(&exec_path, b"#!/bin/sh\necho hi\n")
+            .unwrap();
+        assert_eq!(fs::read(&exec_path).unwrap(), b"#!/bin/sh\necho hi\n");
+        let mode_after = fs::metadata(&exec_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode_after, 0o755);
+
+        // Only the two target files exist; no temp files were left behind.
+        let mut entries: Vec<String> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        entries.sort();
+        assert_eq!(entries, vec!["last-sweep.json", "post-checkout"]);
     }
 }
