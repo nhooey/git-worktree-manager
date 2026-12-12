@@ -247,6 +247,59 @@ fn test_what_env_set_before_follows_the_worktree_or_is_unset() {
 }
 
 #[test]
+fn test_rust_keeps_per_worktree_target_dir_and_preserves_sccache_vars() {
+    let exported = exported_variable();
+    let before = environment(&[
+        ("RUSTC_WRAPPER", "sccache"),
+        ("SCCACHE_DIR", "/cache/sccache"),
+        ("SCCACHE_CACHE_SIZE", "50G"),
+        (
+            exported.as_str(),
+            "RUSTC_WRAPPER:SCCACHE_DIR:SCCACHE_CACHE_SIZE",
+        ),
+    ]);
+    let main_lines = exports(&layout(true), &[Language::Rust], &before, OTHER);
+    let linked_lines = exports(&layout(false), &[Language::Rust], &before, OTHER);
+
+    let main_expected = framed(
+        "main",
+        &[
+            set(
+                "CARGO_BUILD_BUILD_DIR",
+                "/cache/app-12345678/shared/cargo-build",
+            ),
+            set("CARGO_TARGET_DIR", "/cache/app-12345678/wt/main/target"),
+        ],
+        "CARGO_BUILD_BUILD_DIR:CARGO_TARGET_DIR",
+    );
+    let linked_expected = framed(
+        &fix_id(),
+        &[
+            set(
+                "CARGO_BUILD_BUILD_DIR",
+                "/cache/app-12345678/shared/cargo-build",
+            ),
+            set(
+                "CARGO_TARGET_DIR",
+                &format!("/cache/app-12345678/wt/{}/target", fix_id()),
+            ),
+        ],
+        "CARGO_BUILD_BUILD_DIR:CARGO_TARGET_DIR",
+    );
+
+    assert_eq!(main_lines, main_expected);
+    assert_eq!(linked_lines, linked_expected);
+    for lines in [&main_lines, &linked_lines] {
+        for var in ["RUSTC_WRAPPER", "SCCACHE_DIR", "SCCACHE_CACHE_SIZE"] {
+            assert!(
+                !lines.iter().any(|export| export.name == var),
+                "{var} must never be set or unset by env"
+            );
+        }
+    }
+}
+
+#[test]
 fn test_only_a_name_a_language_sets_is_ever_unset() {
     let exported = exported_variable();
     let before = environment(&[

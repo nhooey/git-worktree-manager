@@ -707,6 +707,20 @@ A variable the environment already sets is a person's and stays as it is, unless
 | `terraform` | `opentofu`, `tofu` | `*.tf` | `TF_DATA_DIR` = `wt/<id>/tf` |
 | `xcode` | — | `*.xcodeproj`, `*.xcworkspace` | — |
 
+#### Global `sccache` and optional `direnv` integration
+
+For Rust, `env` gives every worktree its own `CARGO_TARGET_DIR` (`wt/<id>/target`) so parallel builds across worktrees never contend on Cargo's target-directory lock.
+It never sets or unsets `RUSTC_WRAPPER`, `SCCACHE_DIR`, or `SCCACHE_CACHE_SIZE`, so a global `sccache` configuration (for example `RUSTC_WRAPPER=sccache` exported in your shell profile or Home Manager config) stays intact and shares compiled crate artifacts across all worktrees and repositories.
+
+Outside the Nix [dev shell module](#dev-shell-module), you can wire `env` into `direnv` either per repository in `.envrc` or globally in `~/.config/direnv/direnvrc`:
+
+```sh
+eval "$(git-worktree-manager env)"
+```
+
+`env` exits 0 and prints nothing outside a git worktree, so it is safe to run unconditionally from a global `direnvrc`.
+In repositories with an `.envrc`, [`provision`](#provision) runs `direnv allow` for linked worktrees whose `.envrc` matches the main checkout's.
+
 ### provision
 
 `provision` reports each step's failure, and none stops the rest:
