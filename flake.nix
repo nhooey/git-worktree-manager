@@ -80,22 +80,27 @@
 
             # The crate. crane reads its name and version from Cargo.toml, and
             # builds its dependencies once for every check below. The source
-            # is the cargo files, the JSON fixtures under src/ and every
-            # fixture under tests/fixtures/.
+            # uses lib.fileset so edits to docs like README.md trigger no Rust
+            # rebuilds, while keeping JSON fixtures under src/ and all fixtures
+            # under tests/fixtures/.
             craneLib = inputs.crane.mkLib pkgs;
             crate = craneLib.crateNameFromCargoToml { cargoToml = ./Cargo.toml; };
-            crateArgs = {
-              src = lib.cleanSourceWith {
-                src = ./.;
-                filter =
-                  path: type:
-                  craneLib.filterCargoSources path type
-                  || (lib.hasInfix "/src/" path && lib.hasSuffix ".json" path)
-                  || lib.hasInfix "/tests/fixtures/" path;
-              };
+            src = lib.fileset.toSource {
+              root = ./.;
+              fileset = lib.fileset.unions [
+                (craneLib.fileset.commonCargoSources ./.)
+                (lib.fileset.fileFilter (file: file.hasExt "json") ./src)
+                ./tests/fixtures
+              ];
+            };
+            commonArgs = {
+              inherit src;
               strictDeps = true;
             };
-            cargoArtifacts = craneLib.buildDepsOnly crateArgs;
+            cargoArtifacts = craneLib.buildDepsOnly commonArgs;
+            withArtifacts = commonArgs // {
+              inherit cargoArtifacts;
+            };
 
             mkTestShell =
               worktreesCfg:
@@ -131,9 +136,8 @@
               # The binary, under the name in Cargo.toml. Its tests run in the
               # `crate-tests` check.
               ${crate.pname} = craneLib.buildPackage (
-                crateArgs
+                withArtifacts
                 // {
-                  inherit cargoArtifacts;
                   doCheck = false;
                   meta = {
                     description = "Remove git worktrees and branches once their work lands, and lose nothing";
@@ -179,18 +183,17 @@
               };
 
               # The tests that run git and ps do so in temporary repositories.
-              crate-tests = craneLib.cargoTest (
-                crateArgs
+              crate-tests = craneLib.cargoNextest (
+                withArtifacts
                 // {
-                  inherit cargoArtifacts;
+                  cargoNextestExtraArgs = "--no-fail-fast";
                   nativeCheckInputs = [ pkgs.fish ] ++ runtimeInputs;
                 }
               );
 
               crate-clippy = craneLib.cargoClippy (
-                crateArgs
+                withArtifacts
                 // {
-                  inherit cargoArtifacts;
                   cargoClippyExtraArgs = "--all-targets -- --deny warnings";
                 }
               );
@@ -373,6 +376,7 @@
             devshells.default = {
               packages = [
                 pkgs.cargo
+                pkgs.cargo-nextest
                 pkgs.clippy
                 pkgs.fish
                 pkgs.rustc
