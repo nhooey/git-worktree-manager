@@ -3,8 +3,11 @@
 
 use std::ffi::OsStr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
+
+static FETCH_SEQ: AtomicU64 = AtomicU64::new(0);
 
 use crate::cli::{DefaultBranchArg, Format, FormatArg, RepositoryArg};
 use crate::commands::new::default_path;
@@ -197,6 +200,17 @@ pub fn run(args_in: &Args, system: &mut impl System) -> Result<Status, Failure> 
     };
     let facts = read::repository(system, &target, false)?;
 
+    if let Some(wt) = facts
+        .worktrees
+        .iter()
+        .find(|w| w.folder && w.branch.as_deref() == Some(branch.as_str()))
+    {
+        return Err(Failure::step_failed(format!(
+            "refusing to update {branch}: branch is checked out in worktree {}",
+            wt.path.display()
+        )));
+    }
+
     let base = match &args_in.base {
         Some(reference) => reference.clone(),
         None => facts
@@ -215,25 +229,38 @@ pub fn run(args_in: &Args, system: &mut impl System) -> Result<Status, Failure> 
     // origin), then positional <ref> arguments.
     let mut heads: Vec<(String, Oid)> =
         Vec::with_capacity(args_in.pull_request.len() + args_in.refs.len());
+    let pid = system.pid();
     for number in &args_in.pull_request {
-        let refspec = format!("refs/pull/{number}/head");
-        let fetched = system.git(
+        let seq = FETCH_SEQ.fetch_add(1, Ordering::Relaxed);
+        let temp_ref = format!("refs/git-worktree-manager/preview-fetch/{pid}-{seq}");
+        let refspec = format!("+refs/pull/{number}/head:{temp_ref}");
+        let fetched = system.git_act(
             &facts.path,
             &args([
                 OsStr::new("fetch"),
                 OsStr::new("--no-tags"),
+                OsStr::new("--no-write-fetch-head"),
                 OsStr::new("origin"),
                 OsStr::new(&refspec),
             ]),
         )?;
         if !fetched.success() {
             return Err(Failure::step_failed(format!(
-                "git fetch origin {refspec} exited {}: {}",
+                "git fetch origin refs/pull/{number}/head exited {}: {}",
                 fetched.code,
                 fetched.stderr.trim()
             )));
         }
-        let oid = resolve_commit(system, &facts.path, "FETCH_HEAD")?;
+        let resolved = resolve_commit(system, &facts.path, &temp_ref);
+        let _ = system.git_act(
+            &facts.path,
+            &args([
+                OsStr::new("update-ref"),
+                OsStr::new("-d"),
+                OsStr::new(&temp_ref),
+            ]),
+        );
+        let oid = resolved?;
         heads.push((format!("PR #{number}"), oid));
     }
     for reference in &args_in.refs {
@@ -249,7 +276,7 @@ pub fn run(args_in: &Args, system: &mut impl System) -> Result<Status, Failure> 
     for (label, head_oid) in heads {
         let left_hex = so_far.to_string();
         let right_hex = head_oid.to_string();
-        let merged = system.git(
+        let merged = system.git_act(
             &facts.path,
             &args([
                 OsStr::new("merge-tree"),
@@ -278,7 +305,7 @@ pub fn run(args_in: &Args, system: &mut impl System) -> Result<Status, Failure> 
         let tree_oid = parse_merge_tree_ok(&merged_stdout)?;
         let tree_hex = tree_oid.to_string();
         let message = merge_message(&label, &branch);
-        let committed = system.git(
+        let committed = system.git_act(
             &facts.path,
             &args([
                 OsStr::new("commit-tree"),
@@ -318,7 +345,7 @@ pub fn run(args_in: &Args, system: &mut impl System) -> Result<Status, Failure> 
     // earlier preview of the same name.
     let full_ref = format!("refs/heads/{branch}");
     let tip_hex = so_far.to_string();
-    let updated = system.git(
+    let updated = system.git_act(
         &facts.path,
         &args([
             OsStr::new("update-ref"),
@@ -341,7 +368,7 @@ pub fn run(args_in: &Args, system: &mut impl System) -> Result<Status, Failure> 
         };
         let who = resolve_who(args_in.who.as_deref(), system.environment());
         let lock_reason = lock::format_reason(&who, system.now());
-        let added = system.git(
+        let added = system.git_act(
             &facts.path,
             &args([
                 OsStr::new("worktree"),

@@ -219,3 +219,78 @@ fn test_preview_worktree_creates_locked_worktree_and_sweep_cleans_preview() {
             .is_empty()
     );
 }
+
+#[test]
+fn test_preview_refuses_to_replace_checked_out_preview_branch() {
+    let s = Sandbox::new();
+    let repo = s.cloned();
+
+    make_branch_commit(&s, &repo, "branch-a", "a.txt", "a\n");
+    make_branch_commit(&s, &repo, "branch-b", "b.txt", "b\n");
+
+    let created = s.run(
+        &[
+            "preview",
+            "demo",
+            "branch-a",
+            "--worktree",
+            "--who",
+            "alice",
+        ],
+        Some(&repo),
+        &[],
+    );
+    assert_eq!(created.code, 0, "{}{}", created.stderr, created.stdout);
+    let original_tip = s
+        .git(&repo, &["rev-parse", "refs/heads/preview/demo"])
+        .trim()
+        .to_owned();
+
+    let replaced = s.run(&["preview", "demo", "branch-b"], Some(&repo), &[]);
+    assert_eq!(replaced.code, 1, "{}{}", replaced.stderr, replaced.stdout);
+    assert!(
+        replaced.stderr.contains("checked out"),
+        "expected checked-out refusal, got: {}",
+        replaced.stderr
+    );
+    assert_eq!(
+        s.git(&repo, &["rev-parse", "refs/heads/preview/demo"])
+            .trim(),
+        original_tip
+    );
+}
+
+#[test]
+fn test_preview_pull_request_avoids_fetch_head_and_cleans_temp_refs() {
+    let s = Sandbox::new();
+    let repo = s.cloned();
+
+    let pr_sha = make_branch_commit(&s, &repo, "pr-77-src", "pr77.txt", "from pr 77\n");
+    s.git(
+        &repo,
+        &["push", "origin", &format!("{pr_sha}:refs/pull/77/head")],
+    );
+    s.git(&repo, &["branch", "-D", "pr-77-src"]);
+
+    let fetch_head = join(&repo, ".git/FETCH_HEAD");
+    if exists(&fetch_head) {
+        std::fs::remove_file(&fetch_head).expect("remove FETCH_HEAD");
+    }
+
+    let ran = s.run(
+        &["preview", "pr-only", "--pull-request", "77"],
+        Some(&repo),
+        &[],
+    );
+    assert_eq!(ran.code, 0, "{}{}", ran.stderr, ran.stdout);
+    assert!(
+        !exists(&fetch_head),
+        "preview --pull-request should not write shared .git/FETCH_HEAD"
+    );
+    assert!(
+        s.git(&repo, &["for-each-ref", "refs/git-worktree-manager/"])
+            .trim()
+            .is_empty(),
+        "preview --pull-request should clean up temporary fetch refs"
+    );
+}

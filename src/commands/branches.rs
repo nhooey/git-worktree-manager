@@ -456,16 +456,22 @@ fn merge_tree_unchanged(
         &tip.to_string(),
     ]);
     let done = system.git(git_dir, &args)?;
-    if !done.success() {
-        return Ok(false);
+    match done.code {
+        0 => {
+            let first_line = String::from_utf8_lossy(&done.stdout)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            Ok(first_line == base_tree.to_string())
+        }
+        1 => Ok(false),
+        code => Err(Failure::unreadable(format!(
+            "git merge-tree --write-tree exited {code}: {}",
+            done.stderr.trim()
+        ))),
     }
-    let first_line = String::from_utf8_lossy(&done.stdout)
-        .lines()
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_owned();
-    Ok(first_line == base_tree.to_string())
 }
 
 fn has_merge_commits(
@@ -502,22 +508,28 @@ fn replay_onto(
         &range,
     ]);
     let done = system.git(git_dir, &args)?;
-    if !done.success() {
-        return Ok(None);
+    match done.code {
+        0 => {
+            let target = format!("refs/heads/{branch}");
+            let updated = String::from_utf8_lossy(&done.stdout)
+                .lines()
+                .find_map(|line| {
+                    let mut parts = line.split_whitespace();
+                    let (Some("update"), Some(ref_name), Some(oid)) =
+                        (parts.next(), parts.next(), parts.next())
+                    else {
+                        return None;
+                    };
+                    (ref_name == target).then(|| Oid::from_hex(oid)).flatten()
+                });
+            Ok(updated)
+        }
+        1 => Ok(None),
+        code => Err(Failure::unreadable(format!(
+            "git replay --ref-action=print exited {code}: {}",
+            done.stderr.trim()
+        ))),
     }
-    let target = format!("refs/heads/{branch}");
-    let updated = String::from_utf8_lossy(&done.stdout)
-        .lines()
-        .find_map(|line| {
-            let mut parts = line.split_whitespace();
-            let (Some("update"), Some(ref_name), Some(oid)) =
-                (parts.next(), parts.next(), parts.next())
-            else {
-                return None;
-            };
-            (ref_name == target).then(|| Oid::from_hex(oid)).flatten()
-        });
-    Ok(updated)
 }
 
 fn classify_merged(
@@ -952,4 +964,103 @@ fn apply_actions(
         .iter()
         .map(|action| apply_one(system, common_dir, backup_path, action))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::{Completed, Fake};
+
+    fn oid(ch: char) -> Oid {
+        Oid::from_hex(&ch.to_string().repeat(40)).expect("valid oid")
+    }
+
+    #[test]
+    fn test_merge_tree_unchanged_propagates_unexpected_git_exit_codes() {
+        let dir = Path::new("/repo.git");
+        let base = oid('a');
+        let base_tree = oid('b');
+        let tip = oid('c');
+        let args = [
+            "merge-tree",
+            "--write-tree",
+            &base.to_string(),
+            &tip.to_string(),
+        ];
+
+        let conflict = Fake::new(Timestamp::UNIX_EPOCH).with_git(
+            dir,
+            args,
+            Completed {
+                code: 1,
+                stdout: Vec::new(),
+                stderr: "CONFLICT".to_owned(),
+            },
+        );
+        assert!(!merge_tree_unchanged(&conflict, dir, base, base_tree, tip).unwrap());
+
+        for code in [128, 129] {
+            let fatal = Fake::new(Timestamp::UNIX_EPOCH).with_git(
+                dir,
+                args,
+                Completed {
+                    code,
+                    stdout: Vec::new(),
+                    stderr: format!("fatal: corrupt object (exit {code})\n"),
+                },
+            );
+            let err = merge_tree_unchanged(&fatal, dir, base, base_tree, tip).unwrap_err();
+            assert!(
+                err.detail.contains(&format!("exited {code}")),
+                "{}",
+                err.detail
+            );
+            assert!(err.detail.contains("corrupt object"), "{}", err.detail);
+        }
+    }
+
+    #[test]
+    fn test_replay_onto_propagates_unexpected_git_exit_codes() {
+        let dir = Path::new("/repo.git");
+        let onto = oid('a');
+        let branch = "feat";
+        let range = format!("{onto}..refs/heads/{branch}");
+        let args = [
+            "replay",
+            "--ref-action=print",
+            "--onto",
+            &onto.to_string(),
+            &range,
+        ];
+
+        let conflict = Fake::new(Timestamp::UNIX_EPOCH).with_git(
+            dir,
+            args,
+            Completed {
+                code: 1,
+                stdout: Vec::new(),
+                stderr: String::new(),
+            },
+        );
+        assert_eq!(replay_onto(&conflict, dir, branch, onto).unwrap(), None);
+
+        for code in [128, 129] {
+            let fatal = Fake::new(Timestamp::UNIX_EPOCH).with_git(
+                dir,
+                args,
+                Completed {
+                    code,
+                    stdout: Vec::new(),
+                    stderr: format!("git: 'replay' is not a git command (exit {code})\n"),
+                },
+            );
+            let err = replay_onto(&fatal, dir, branch, onto).unwrap_err();
+            assert!(
+                err.detail.contains(&format!("exited {code}")),
+                "{}",
+                err.detail
+            );
+            assert!(err.detail.contains("not a git command"), "{}", err.detail);
+        }
+    }
 }
