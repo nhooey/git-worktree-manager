@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::backup;
-use crate::locate::{Located, locate};
+use crate::locate::{Located, Reach, locate};
 use crate::model::Oid;
 use crate::model::facts::{DefaultFacts, RefFacts, RepositoryFacts};
 use crate::model::ids::{DefaultSource, ErrorCode};
@@ -184,6 +184,98 @@ fn open(git_dir: &Path) -> Result<gix::Repository, Failure> {
         .map_err(|e| failing(git_dir)(&e))
 }
 
+/// What kind of git checkout a path sits in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WorktreeKind {
+    Main,
+    Linked,
+    Bare,
+    None,
+}
+
+/// The minimal facts `guard` needs to decide whether to warn or block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuardFacts {
+    pub worktree: Option<PathBuf>,
+    pub worktree_kind: WorktreeKind,
+    pub repository_name: Option<String>,
+    pub branch: Option<String>,
+    pub default_branch: Option<String>,
+    pub dirty: bool,
+}
+
+/// Fast preflight read for `guard`: locates the checkout at `path` and only
+/// opens the repository or checks working-tree status when `path` is inside
+/// the primary (main) checkout.
+pub fn guard_facts(
+    system: &impl System,
+    path: &Path,
+    fallback_default: Option<&str>,
+) -> Result<GuardFacts, Failure> {
+    let Some(located) = locate(system, path, Reach::Upward)? else {
+        return Ok(GuardFacts {
+            worktree: None,
+            worktree_kind: WorktreeKind::None,
+            repository_name: None,
+            branch: None,
+            default_branch: None,
+            dirty: false,
+        });
+    };
+    let repository_name = Some(names::repository_name(&located.common_dir));
+    let Some(worktree) = located.worktree else {
+        return Ok(GuardFacts {
+            worktree: None,
+            worktree_kind: WorktreeKind::Bare,
+            repository_name,
+            branch: None,
+            default_branch: None,
+            dirty: false,
+        });
+    };
+    if located.git_dir != located.common_dir {
+        return Ok(GuardFacts {
+            worktree: Some(worktree),
+            worktree_kind: WorktreeKind::Linked,
+            repository_name,
+            branch: None,
+            default_branch: None,
+            dirty: false,
+        });
+    }
+    let repository = open(&worktree)?;
+    let (branch, _) = worktrees::head(&repository);
+    let default_branch =
+        origin_head_branch(&repository)?.or_else(|| fallback_default.map(str::to_owned));
+    let dirty = worktrees::is_dirty(&repository).map_err(|e| failing(&worktree)(&e))?;
+    Ok(GuardFacts {
+        worktree: Some(worktree),
+        worktree_kind: WorktreeKind::Main,
+        repository_name,
+        branch,
+        default_branch,
+        dirty,
+    })
+}
+
+/// The branch `refs/remotes/origin/HEAD` points to, if it is a symbolic ref
+/// under `refs/remotes/origin/`.
+fn origin_head_branch(repository: &gix::Repository) -> Result<Option<String>, Failure> {
+    let failed = failing(repository.git_dir());
+    Ok(repository
+        .try_find_reference(format!("{ORIGIN}HEAD").as_str())
+        .map_err(|e| failed(&e))?
+        .and_then(|head| match head.target() {
+            gix::refs::TargetRef::Symbolic(name) => name
+                .as_bstr()
+                .to_string()
+                .strip_prefix(ORIGIN)
+                .map(str::to_owned),
+            gix::refs::TargetRef::Object(_) => None,
+        }))
+}
+
 /// The default branch: the target of `refs/remotes/origin/HEAD`, else each
 /// of the target's names in turn; the first whose remote-tracking ref
 /// holds a commit.
@@ -192,17 +284,8 @@ fn default_branch(
     named: &[(DefaultSource, String)],
 ) -> Result<Option<DefaultFacts>, Failure> {
     let failed = failing(repository.git_dir());
-    let origin_head = repository
-        .try_find_reference(format!("{ORIGIN}HEAD").as_str())
-        .map_err(|e| failed(&e))?
-        .and_then(|head| match head.target() {
-            gix::refs::TargetRef::Symbolic(name) => name
-                .as_bstr()
-                .to_string()
-                .strip_prefix(ORIGIN)
-                .map(|branch| (DefaultSource::OriginHead, branch.to_owned())),
-            gix::refs::TargetRef::Object(_) => None,
-        });
+    let origin_head =
+        origin_head_branch(repository)?.map(|branch| (DefaultSource::OriginHead, branch));
     origin_head
         .into_iter()
         .chain(named.iter().cloned())
