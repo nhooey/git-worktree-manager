@@ -70,6 +70,8 @@ pub enum Command {
     Rules(commands::rules::Args),
     /// Print the facts the plan is made from, for debugging; its shape may move
     Facts(commands::facts::Args),
+    /// Warn or block when running in the main checkout instead of a linked worktree
+    Guard(commands::guard::Args),
     /// git's hooks
     #[command(subcommand, alias = "hooks")]
     Hook(commands::hook::Command),
@@ -99,6 +101,7 @@ impl Command {
             Self::Disk(_) => CommandName::Disk,
             Self::Rules(_) => CommandName::Rules,
             Self::Facts(_) => CommandName::Facts,
+            Self::Guard(_) => CommandName::Guard,
             Self::Hook(commands::hook::Command::ReferenceTransaction(_)) => CommandName::Hook,
             Self::Hook(commands::hook::Command::PostCheckout(_)) => CommandName::HookPostCheckout,
             Self::Hook(commands::hook::Command::PostRewrite(_)) => CommandName::HookPostRewrite,
@@ -133,6 +136,7 @@ impl Command {
             Self::Disk(args) => &args.format,
             Self::Rules(args) => &args.format,
             Self::Facts(args) => &args.format,
+            Self::Guard(args) => &args.format,
         };
         format.format == Format::Json
     }
@@ -254,6 +258,7 @@ fn dispatch(command: &Command, system: &mut impl System) -> Result<Status, Failu
         Command::Disk(args) => commands::disk::run(args, system),
         Command::Rules(args) => commands::rules::run(args, system),
         Command::Facts(args) => commands::facts::run(args, system),
+        Command::Guard(args) => commands::guard::run(args, system),
         Command::Hook(command) => commands::hook::run(command, system),
     }
 }

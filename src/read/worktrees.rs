@@ -105,7 +105,7 @@ const CHAIN_LIMIT: usize = 64;
 /// than git follows still names the branch it ends at, which the
 /// worktree holds, with no commit; one that loops, or runs past
 /// [`CHAIN_LIMIT`], names neither.
-fn head(view: &gix::Repository) -> (Option<String>, Option<ObjectId>) {
+pub(crate) fn head(view: &gix::Repository) -> (Option<String>, Option<ObjectId>) {
     let Ok(head) = view.head() else {
         return (None, None);
     };
@@ -311,6 +311,23 @@ fn same(system: &impl System, folder: &Path, main: &Path, entry: &Ignored) -> bo
         }
         _ => false,
     }
+}
+
+/// Whether the worktree has any staged, unstaged, or untracked changes,
+/// stopping at the first change found. The index is read and never written.
+pub(crate) fn is_dirty(repository: &gix::Repository) -> gix::Result<bool> {
+    for item in repository
+        .status(gix::progress::Discard)?
+        .untracked_files(gix::status::UntrackedFiles::Collapsed)
+        .index_worktree_rewrites(None)
+        .tree_index_track_renames(gix::status::tree_index::TrackRenames::Disabled)
+        .into_iter(Vec::new())?
+    {
+        if changes(&item?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Paths with changes staged or not, and untracked files one by one, as

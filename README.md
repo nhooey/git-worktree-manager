@@ -50,6 +50,7 @@ Every command takes `--help`, and long options only.
 | [`disk`](#disk) | Prints the disk floors, each volume's free space and its state |
 | [`rules`](#rules-and-facts) | Prints the rules, each with its id |
 | [`facts`](#rules-and-facts) | Prints the facts the plan is made from, for debugging; its shape may move |
+| [`guard`](#guard) | Warns or blocks when running in a dirty or default-branch main checkout instead of a linked worktree |
 | [`hook reference-transaction`](#the-hook) | Logs each committed ref change, and starts `sweep --unattended` when the default branch's ref is among them |
 | [`hook post-checkout`](#the-hook) | Logs a checkout, or a `worktree-add` when `old` is all zeros in a linked worktree |
 | [`hook post-rewrite`](#the-hook) | Logs each old-to-new commit pair replaced by an amend or rebase |
@@ -263,6 +264,19 @@ git-worktree-manager facts [OPTIONS]
 
 - **`rules`** prints the rules below, each with its id, from the same data the rules' functions use.
 - **`facts`** prints the facts the plan is made from, what git and the system said, typed, and the repository's settings. It takes `--repository`, `--default-branch`, `--size` and `--format text|json`, and prints JSON under either format. It is for debugging, and its shape may move.
+
+### guard
+
+```text
+git-worktree-manager guard [OPTIONS]
+```
+
+- `--mode <mode>`: `remind` (the default; warn on standard error and exit 0) or `block` (refuse on standard error and exit 1).
+- `--repository <checkout>`: the repository's checkout (default: the one the command runs in).
+- `--default-branch <branch>`: the default branch when `refs/remotes/origin/HEAD` names none (falls back to `main` / `master` if unset).
+- `--format <format>`: `text` (the default) or `json`.
+
+Fast preflight check for hooks and agent sessions. Triggers when the target working directory is a dirty primary (main) checkout or a primary checkout on the default branch, pointing the caller to create a fresh linked worktree off `origin/<default>` under `../<repo>.worktrees/<branch>`. Exits 0 silently inside a linked `*.worktrees/` worktree, outside a git repository, in a bare repository, or in a clean main checkout on a non-default branch.
 
 ### What the commands share
 

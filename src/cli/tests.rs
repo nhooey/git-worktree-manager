@@ -74,6 +74,7 @@ fn test_bad_usage_is_an_error() {
         &["log"],
         &["verdict", "x"],
         &["status", "--dry"],
+        &["guard", "--mode", "strict"],
     ] {
         assert!(parse(argv(words)).is_err(), "{words:?}");
     }
@@ -137,6 +138,17 @@ fn test_every_command_parses_with_its_options() {
         &["disk", "--format", "json"],
         &["rules"],
         &["facts", "--repository", "app", "--size"],
+        &[
+            "guard",
+            "--mode",
+            "block",
+            "--repository",
+            "app",
+            "--default-branch",
+            "main",
+            "--format",
+            "json",
+        ],
         &["hook", "reference-transaction", "committed"],
         &[
             "hook",
@@ -237,5 +249,6 @@ fn test_each_command_knows_its_name_and_format() {
     let json = |words: &[&str]| parse(argv(words)).expect("parses").json();
     assert!(json(&["status", "--format", "json"]));
     assert!(json(&["archive", "list", "--format", "json"]));
+    assert!(json(&["guard", "--format", "json"]));
     assert!(!json(&["status", "--format", "markdown"]));
 }

@@ -51,6 +51,7 @@ fn test_the_commands_are_the_nodes() {
             "disk",
             "rules",
             "facts",
+            "guard",
             "hook",
             "hook reference-transaction",
             "hook post-checkout",

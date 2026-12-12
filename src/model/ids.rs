@@ -207,6 +207,7 @@ string_enum! {
         Disk => "disk",
         Rules => "rules",
         Facts => "facts",
+        Guard => "guard",
         Hook => "hook reference-transaction",
         HookPostCheckout => "hook post-checkout",
         HookPostRewrite => "hook post-rewrite",
