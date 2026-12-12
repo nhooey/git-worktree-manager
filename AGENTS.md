@@ -29,7 +29,7 @@ Unit tests sit in their module, or in a `tests.rs` beside it. `tests/` holds the
 
 ## The contract
 
-The commands, their options, the JSON report and the exit statuses are a contract with the callers: github-config, the hooks, the dev shell module and agent sessions run the binary and read its `--format json` output and exit statuses. Change them only with those callers in mind, and raise `schema` for a change that breaks a reader.
+The commands, their options, the JSON report and the exit statuses are a contract with the callers: fleet callers, the hooks, the dev shell module and agent sessions run the binary and read its `--format json` output and exit statuses. Change them only with those callers in mind, and raise `schema` for a change that breaks a reader.
 
 Never run a sweep without `--dry-run` against a real checkout while developing: test every removal in the sandbox.
 
