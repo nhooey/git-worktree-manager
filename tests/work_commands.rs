@@ -118,6 +118,79 @@ fn test_new_warns_when_main_checkout_is_behind_origin_default() {
 }
 
 #[test]
+fn test_new_rejects_invalid_branch_names_without_creating_worktree() {
+    let s = Sandbox::new();
+    let repo = s.cloned();
+    let _existing = s.add_worktree(&repo, "rate-limit-cache");
+
+    for (name, expected_fragment) in [
+        ("2026-04-rate-limit", "date prefix"),
+        ("JIRA-1234", "bare ticket ID"),
+        ("tmp-2", "generic word"),
+        ("wip2", "generic word"),
+        ("rate-limit-cache-2", "existing branch"),
+        ("rate-limit-cache2", "existing branch"),
+        ("rate_limit_cache", "underscores"),
+        ("rateLimitCache", "camelCase"),
+        ("fix", "fewer than 2"),
+    ] {
+        let ran = s.run(
+            &["new", name, "--who", "alice", "--format", "json"],
+            Some(&repo),
+            &[],
+        );
+        assert_eq!(ran.code, 1, "{name}: {}{}", ran.stderr, ran.stdout);
+        assert!(
+            ran.stderr.contains(expected_fragment),
+            "{name}: {}",
+            ran.stderr
+        );
+        assert!(
+            ran.stderr.contains("--allow-name"),
+            "{name}: {}",
+            ran.stderr
+        );
+        let report: Value = serde_json::from_str(&ran.stdout).expect("JSON");
+        assert_eq!(report["command"], "new");
+        assert_eq!(report["error"]["code"], "step-failed");
+        assert!(
+            s.git(&repo, &["branch", "--list", name]).trim().is_empty(),
+            "{name} should not have been created"
+        );
+        let default_wt = format!("{repo}.worktrees/{name}");
+        assert!(!exists(&default_wt), "{default_wt} should not exist");
+    }
+}
+
+#[test]
+fn test_new_allow_name_bypasses_branch_name_validation() {
+    let s = Sandbox::new();
+    let repo = s.cloned();
+    let _existing = s.add_worktree(&repo, "rate-limit-cache");
+
+    for name in ["fix", "rate-limit-cache-2"] {
+        let ran = s.run(
+            &[
+                "new",
+                name,
+                "--allow-name",
+                "--who",
+                "alice",
+                "--format",
+                "json",
+            ],
+            Some(&repo),
+            &[],
+        );
+        assert_eq!(ran.code, 0, "{name}: {}{}", ran.stderr, ran.stdout);
+        let report: Value = serde_json::from_str(&ran.stdout).expect("JSON");
+        assert_eq!(report["branch"], name);
+        let wt_path = report["worktree"].as_str().expect("worktree path");
+        assert!(exists(wt_path), "{name}");
+    }
+}
+
+#[test]
 fn test_claim_unlocked_locked_by_other_and_same_claude_agent() {
     let s = Sandbox::new();
     let repo = s.cloned();
