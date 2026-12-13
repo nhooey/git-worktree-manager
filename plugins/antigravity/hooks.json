@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "write_file|edit_file|read_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "@gitWorktreeManager@/bin/git-worktree-manager hook pre-tool-use",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

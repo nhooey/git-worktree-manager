@@ -1,0 +1,10 @@
+{
+  "name": "git-worktree-manager",
+  "version": "0.2.0",
+  "description": "Antigravity PreToolUse hook that allows file tools targeting the active workspace's sibling .worktrees directory.",
+  "author": {
+    "name": "Neil Hooey"
+  },
+  "homepage": "https://github.com/nhooey/git-worktree-manager",
+  "repository": "https://github.com/nhooey/git-worktree-manager"
+}
