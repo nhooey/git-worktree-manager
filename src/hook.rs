@@ -3,6 +3,7 @@
 //! install/uninstall planning.
 
 pub mod install;
+pub mod pre_tool_use;
 mod shim;
 
 pub use shim::{is_ours, marker, shim, shim_for};

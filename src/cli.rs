@@ -72,7 +72,7 @@ pub enum Command {
     Facts(commands::facts::Args),
     /// Warn or block when running in the main checkout instead of a linked worktree
     Guard(commands::guard::Args),
-    /// git's hooks
+    /// git's hooks and agent tool hooks
     #[command(subcommand, alias = "hooks")]
     Hook(commands::hook::Command),
 }
@@ -107,6 +107,7 @@ impl Command {
             Self::Hook(commands::hook::Command::PostRewrite(_)) => CommandName::HookPostRewrite,
             Self::Hook(commands::hook::Command::Install(_)) => CommandName::HookInstall,
             Self::Hook(commands::hook::Command::Uninstall(_)) => CommandName::HookUninstall,
+            Self::Hook(commands::hook::Command::PreToolUse) => CommandName::HookPreToolUse,
         }
     }
 

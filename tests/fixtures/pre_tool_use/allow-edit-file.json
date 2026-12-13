@@ -1,0 +1,12 @@
+{
+  "workspacePaths": ["/workspace/git-marshal"],
+  "cwd": "/workspace/git-marshal",
+  "toolCall": {
+    "name": "edit_file",
+    "args": {
+      "Path": "/workspace/git-marshal.worktrees/feat-hook/src/lib.rs",
+      "Target": "old",
+      "Replacement": "new"
+    }
+  }
+}

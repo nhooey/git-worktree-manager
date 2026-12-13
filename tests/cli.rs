@@ -58,6 +58,7 @@ fn test_the_commands_are_the_nodes() {
             "hook post-rewrite",
             "hook install",
             "hook uninstall",
+            "hook pre-tool-use",
         ]
     );
 }

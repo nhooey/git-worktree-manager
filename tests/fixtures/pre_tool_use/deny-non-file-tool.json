@@ -1,0 +1,11 @@
+{
+  "workspacePaths": ["/workspace/git-marshal"],
+  "cwd": "/workspace/git-marshal",
+  "toolCall": {
+    "name": "run_command",
+    "args": {
+      "CommandLine": "rm -rf /workspace/git-marshal.worktrees/branch",
+      "Path": "/workspace/git-marshal.worktrees/branch/file"
+    }
+  }
+}

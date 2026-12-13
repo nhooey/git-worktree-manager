@@ -1,0 +1,10 @@
+{
+  "workspacePaths": [],
+  "cwd": "/workspace/git-marshal",
+  "toolCall": {
+    "name": "read_file",
+    "args": {
+      "Path": "/workspace/git-marshal.worktrees/feat-cwd/Cargo.toml"
+    }
+  }
+}
