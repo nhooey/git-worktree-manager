@@ -1,8 +1,8 @@
 {
-  "hooks": {
+  "git-worktree-manager": {
     "PreToolUse": [
       {
-        "matcher": "write_file|edit_file|read_file",
+        "matcher": "write_file|edit_file|read_file|write_to_file|replace_file_content|multi_replace_file_content|view_file",
         "hooks": [
           {
             "type": "command",

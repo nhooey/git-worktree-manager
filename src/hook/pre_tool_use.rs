@@ -10,7 +10,22 @@ use serde_json::Value;
 use crate::system::{System, is_inside};
 
 /// Tools this hook evaluates. Every other tool passes through untouched.
-const FILE_TOOLS: [&str; 3] = ["write_file", "edit_file", "read_file"];
+///
+/// Includes both Antigravity CLI tool names (`write_file`, `edit_file`,
+/// `read_file`) and Cortex step-type names (`write_to_file`,
+/// `replace_file_content`, `multi_replace_file_content`, `view_file`).
+const FILE_TOOLS: [&str; 7] = [
+    "write_file",
+    "edit_file",
+    "read_file",
+    "write_to_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+    "view_file",
+];
+
+/// Argument keys that carry the target file path across Antigravity file tools.
+const PATH_ARG_KEYS: [&str; 4] = ["Path", "path", "TargetFile", "AbsolutePath"];
 
 /// The sibling directory suffix holding linked worktrees for `<repo>`.
 const WORKTREES_SUFFIX: &str = ".worktrees";
@@ -57,12 +72,13 @@ fn parse_request(input: &[u8]) -> Option<Request> {
         return None;
     }
 
-    let raw_path = tool_call
-        .args
-        .get("Path")
-        .or_else(|| tool_call.args.get("path"))
-        .and_then(Value::as_str)
-        .filter(|path| !path.is_empty())?;
+    let raw_path = PATH_ARG_KEYS.iter().find_map(|key| {
+        tool_call
+            .args
+            .get(*key)
+            .and_then(Value::as_str)
+            .filter(|path| !path.is_empty())
+    })?;
 
     let cwd = payload.cwd.filter(|dir| !dir.is_empty()).map(PathBuf::from);
 
@@ -220,5 +236,55 @@ mod tests {
             Path::new("/Users/foo/git/git-marshal.worktrees-evil/feat-a/file.rs"),
             root,
         ));
+    }
+
+    #[test]
+    fn test_evaluate_allows_new_files_and_cortex_step_tools() {
+        let fake =
+            crate::system::Fake::new("2026-12-13T09:00:00Z".parse().expect("valid timestamp"));
+
+        let cases = [
+            (
+                "write_file in existing worktree dir",
+                r#"{"workspacePaths":["/workspace/repo"],"cwd":"/workspace/repo","toolCall":{"name":"write_file","args":{"Path":"/workspace/repo.worktrees/feat-a/new.txt"}}}"#,
+            ),
+            (
+                "write_file in nonexistent nested subdir",
+                r#"{"workspacePaths":["/workspace/repo"],"cwd":"/workspace/repo","toolCall":{"name":"write_file","args":{"Path":"/workspace/repo.worktrees/feat-a/.agents/skills.yaml"}}}"#,
+            ),
+            (
+                "write_to_file with TargetFile",
+                r#"{"workspacePaths":["/workspace/repo"],"cwd":"/workspace/repo","toolCall":{"name":"write_to_file","args":{"TargetFile":"/workspace/repo.worktrees/feat-a/.agents/skills.yaml"}}}"#,
+            ),
+            (
+                "replace_file_content with TargetFile",
+                r#"{"workspacePaths":["/workspace/repo"],"cwd":"/workspace/repo","toolCall":{"name":"replace_file_content","args":{"TargetFile":"/workspace/repo.worktrees/feat-a/src/lib.rs"}}}"#,
+            ),
+            (
+                "multi_replace_file_content with TargetFile",
+                r#"{"workspacePaths":["/workspace/repo"],"cwd":"/workspace/repo","toolCall":{"name":"multi_replace_file_content","args":{"TargetFile":"/workspace/repo.worktrees/feat-a/src/lib.rs"}}}"#,
+            ),
+            (
+                "view_file with AbsolutePath",
+                r#"{"workspacePaths":["/workspace/repo"],"cwd":"/workspace/repo","toolCall":{"name":"view_file","args":{"AbsolutePath":"/workspace/repo.worktrees/feat-a/README.md"}}}"#,
+            ),
+        ];
+
+        for (label, payload) in cases {
+            assert_eq!(
+                evaluate(payload.as_bytes(), &fake),
+                Decision::Allow,
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_evaluate_rejects_dotdot_escape_in_nonexistent_tail() {
+        let fake =
+            crate::system::Fake::new("2026-12-13T09:00:00Z".parse().expect("valid timestamp"));
+
+        let payload = r#"{"workspacePaths":["/workspace/repo"],"cwd":"/workspace/repo","toolCall":{"name":"write_file","args":{"Path":"/workspace/repo.worktrees/feat-a/.agents/../../../other-repo/secret.txt"}}}"#;
+        assert_eq!(evaluate(payload.as_bytes(), &fake), Decision::PassThrough);
     }
 }
