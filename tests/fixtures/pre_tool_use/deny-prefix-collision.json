@@ -1,0 +1,11 @@
+{
+  "workspacePaths": ["/workspace/git-marshal"],
+  "cwd": "/workspace/git-marshal",
+  "toolCall": {
+    "name": "write_file",
+    "args": {
+      "Path": "/workspace/git-marshal.worktrees-evil/feat-x/README.md",
+      "Content": "nope\n"
+    }
+  }
+}

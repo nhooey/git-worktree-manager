@@ -128,7 +128,7 @@ pub fn append_event(system: &mut impl System, common_dir: &Path, kind: EventKind
 }
 
 /// Each command's shortest arguments and its name, which the tests parse.
-pub const EXAMPLES: [(&[&str], CommandName); 25] = [
+pub const EXAMPLES: [(&[&str], CommandName); 26] = [
     (&["status"], CommandName::Status),
     (&["sweep", "--dry-run"], CommandName::Sweep),
     (&["new", "fix"], CommandName::New),
@@ -169,6 +169,7 @@ pub const EXAMPLES: [(&[&str], CommandName); 25] = [
     ),
     (&["hook", "install"], CommandName::HookInstall),
     (&["hook", "uninstall"], CommandName::HookUninstall),
+    (&["hook", "pre-tool-use"], CommandName::HookPreToolUse),
 ];
 
 #[cfg(test)]

@@ -178,6 +178,7 @@ fn test_every_command_parses_with_its_options() {
             "--format",
             "json",
         ],
+        &["hook", "pre-tool-use"],
         &["hooks", "install", "--repository", "app", "--dry-run"],
         &["hooks", "uninstall", "--repository", "app", "--dry-run"],
     ] {

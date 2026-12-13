@@ -1,0 +1,11 @@
+{
+  "workspacePaths": ["/workspace/git-marshal.worktrees/branch-a"],
+  "cwd": "/workspace/git-marshal.worktrees/branch-a",
+  "toolCall": {
+    "name": "write_file",
+    "args": {
+      "Path": "/workspace/git-marshal.worktrees/branch-b/src/main.rs",
+      "Content": "fn main() {}\n"
+    }
+  }
+}

@@ -213,5 +213,6 @@ string_enum! {
         HookPostRewrite => "hook post-rewrite",
         HookInstall => "hook install",
         HookUninstall => "hook uninstall",
+        HookPreToolUse => "hook pre-tool-use",
     }
 }

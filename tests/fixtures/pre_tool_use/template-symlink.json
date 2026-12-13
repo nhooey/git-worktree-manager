@@ -1,0 +1,11 @@
+{
+  "workspacePaths": ["__WS__"],
+  "cwd": "__WS__",
+  "toolCall": {
+    "name": "write_file",
+    "args": {
+      "Path": "__TARGET__",
+      "Content": "hello\n"
+    }
+  }
+}

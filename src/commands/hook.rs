@@ -36,6 +36,8 @@ pub enum Command {
     Install(InstallArgs),
     /// Remove only the git hook shims installed by this program
     Uninstall(UninstallArgs),
+    /// Evaluate an Antigravity PreToolUse payload on stdin and allow file tools targeting the active workspace's sibling `.worktrees/`
+    PreToolUse,
 }
 
 #[derive(clap::Args, Clone, Debug, PartialEq, Eq)]
@@ -164,6 +166,21 @@ pub fn run(command: &Command, system: &mut impl System) -> Result<Status, Failur
         }
         Command::Install(args) => run_install(args, system),
         Command::Uninstall(args) => run_uninstall(args, system),
+        Command::PreToolUse => {
+            pre_tool_use(system);
+            Ok(Status::Done)
+        }
+    }
+}
+
+// pre-tool-use ----------------------------------------------------------------
+
+fn pre_tool_use(system: &mut impl System) {
+    let Ok(input) = system.stdin() else {
+        return;
+    };
+    if hook::pre_tool_use::evaluate(&input, system) == hook::pre_tool_use::Decision::Allow {
+        let _ = system.print(hook::pre_tool_use::ALLOW_JSON);
     }
 }
 
