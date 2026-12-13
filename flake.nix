@@ -170,6 +170,33 @@
                       --replace-fail 'WT_JQ=jq' 'WT_JQ=${lib.getExe pkgs.jq}' \
                       --replace-fail 'WT_GIT=git' 'WT_GIT=${lib.getExe pkgs.git}'
                   '';
+
+              # The Antigravity plugin `git-worktree-manager`: plugins/antigravity/
+              # with its PreToolUse hook wired to the package's store path. Exposes
+              # `passthru.antigravityPluginName` and `passthru.version` for
+              # agent-plugins-nix's `mkAntigravityPluginDir`.
+              antigravity-plugin =
+                let
+                  manifest = lib.importJSON ./plugins/antigravity/plugin.json;
+                  hooksJson = pkgs.replaceVars ./plugins/antigravity/hooks.json {
+                    gitWorktreeManager = config.packages.${crate.pname};
+                  };
+                in
+                pkgs.runCommand "antigravity-plugin-${manifest.name}-${manifest.version}"
+                  {
+                    nativeBuildInputs = [ pkgs.jq ];
+                    passthru = {
+                      antigravityPluginName = manifest.name;
+                      inherit (manifest) version;
+                    };
+                  }
+                  ''
+                    mkdir -p "$out"
+                    cp ${./plugins/antigravity/plugin.json} "$out/plugin.json"
+                    cp ${hooksJson} "$out/hooks.json"
+                    jq empty "$out/plugin.json"
+                    jq empty "$out/hooks.json"
+                  '';
             };
 
             checks = {
@@ -218,6 +245,27 @@
                     mkdir -p "$TMPDIR"
                     PLUGIN_ROOT=${config.packages.hooks-plugin} bats ${./tests/plugin}/hooks.bats
                     touch $out
+                  '';
+
+              # The built Antigravity plugin: tests/plugin/antigravity.bats
+              # validates the manifest, resolved store path, symlink-free
+              # layout, and a smoke invocation of the wired command.
+              antigravity-plugin =
+                pkgs.runCommand "git-worktree-manager-antigravity-plugin-check"
+                  {
+                    nativeBuildInputs = [
+                      pkgs.bash
+                      pkgs.bats
+                      pkgs.jq
+                    ];
+                  }
+                  ''
+                    PLUGIN_ROOT=${config.packages.antigravity-plugin} \
+                    EXPECTED_BIN=${lib.getExe config.packages.${crate.pname}} \
+                    EXPECTED_VERSION=${lib.escapeShellArg crate.version} \
+                    DENY_FIXTURE=${./tests/fixtures/pre_tool_use/deny-non-file-tool.json} \
+                      bats ${./tests/plugin}/antigravity.bats
+                    touch "$out"
                   '';
 
               dev-shell-module =
