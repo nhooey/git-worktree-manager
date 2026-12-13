@@ -45,4 +45,4 @@ Stage new files first: Nix sees only tracked ones. The hook's timing budgets are
 
 ## Dev shell
 
-Enter it with `nix develop` (or direnv). It holds `cargo`, `rustc`, `clippy`, `rustfmt`, `git`, `ps`, and `fish` for the `env --shell fish` test, and installs the project's skills into `.agents/skills/` from the `skills-devshell/` sub-flake. `menu` lists its commands.
+Enter it with `nix develop` (or direnv). It holds `cargo`, `rustc`, `clippy`, `rustfmt`, `git`, `ps`, and `fish` for the `env --shell fish` test; project skills are declared in `.agents/skills.yaml`. `menu` lists its commands.
