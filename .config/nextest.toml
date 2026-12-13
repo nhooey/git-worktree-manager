@@ -1,0 +1,11 @@
+[profile.default]
+slow-timeout = { period = "15s", terminate-after = 4 }
+
+# Heavy git-spawning integration and property-test binaries run slower under
+# the unoptimized dev profile when nextest executes all 485 tests in parallel.
+[[profile.default.overrides]]
+filter = 'binary(branches) | binary(hook) | binary(read) | binary(rules)'
+slow-timeout = { period = "30s", terminate-after = 6 }
+
+[profile.ci.junit]
+path = "junit.xml"
