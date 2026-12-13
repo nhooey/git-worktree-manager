@@ -23,6 +23,15 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
+    cli-plugins = {
+      url = "github:nhooey/cli-plugins";
+      inputs = {
+        flake-parts.follows = "flake-parts";
+        nixpkgs.follows = "nixpkgs";
+        systems.follows = "systems";
+      };
+    };
+
     crane.url = "github:ipetkov/crane";
 
     treefmt-nix = {
@@ -79,27 +88,30 @@
             ];
 
             # The crate. crane reads its name and version from Cargo.toml, and
-            # builds its dependencies once for every check below. The source
-            # uses lib.fileset so edits to docs like README.md trigger no Rust
-            # rebuilds, while keeping JSON fixtures under src/ and all fixtures
-            # under tests/fixtures/.
+            # cli-plugins's mkCraneChecks shares dev-profile deps across clippy
+            # and nextest while building the release package with doCheck = false.
+            # extraFilesets keeps JSON fixtures under src/ and all fixtures
+            # under tests/fixtures/ in the filtered source.
             craneLib = inputs.crane.mkLib pkgs;
             crate = craneLib.crateNameFromCargoToml { cargoToml = ./Cargo.toml; };
-            src = lib.fileset.toSource {
+            craneChecks = inputs.cli-plugins.lib.mkCraneChecks {
+              inherit pkgs lib craneLib;
               root = ./.;
-              fileset = lib.fileset.unions [
-                (craneLib.fileset.commonCargoSources ./.)
+              extraFilesets = [
                 (lib.fileset.fileFilter (file: file.hasExt "json") ./src)
                 ./tests/fixtures
               ];
-            };
-            commonArgs = {
-              inherit src;
-              strictDeps = true;
-            };
-            cargoArtifacts = craneLib.buildDepsOnly commonArgs;
-            withArtifacts = commonArgs // {
-              inherit cargoArtifacts;
+              nextestArgs = "--no-fail-fast";
+              extraPackageArgs = {
+                meta = {
+                  description = "Remove git worktrees and branches once their work lands, and lose nothing";
+                  license = lib.licenses.asl20;
+                  mainProgram = crate.pname;
+                };
+              };
+              extraNextestArgs = {
+                nativeCheckInputs = [ pkgs.fish ] ++ runtimeInputs;
+              };
             };
 
             mkTestShell =
@@ -135,17 +147,7 @@
             packages = {
               # The binary, under the name in Cargo.toml. Its tests run in the
               # `crate-tests` check.
-              ${crate.pname} = craneLib.buildPackage (
-                withArtifacts
-                // {
-                  doCheck = false;
-                  meta = {
-                    description = "Remove git worktrees and branches once their work lands, and lose nothing";
-                    license = lib.licenses.asl20;
-                    mainProgram = crate.pname;
-                  };
-                }
-              );
+              ${crate.pname} = craneChecks.package;
               default = config.packages.${crate.pname};
 
               # The Claude Code plugin `git-worktree-manager-hooks`: plugin/
@@ -210,20 +212,9 @@
               };
 
               # The tests that run git and ps do so in temporary repositories.
-              crate-tests = craneLib.cargoNextest (
-                withArtifacts
-                // {
-                  cargoNextestExtraArgs = "--no-fail-fast";
-                  nativeCheckInputs = [ pkgs.fish ] ++ runtimeInputs;
-                }
-              );
+              crate-tests = craneChecks.nextest;
 
-              crate-clippy = craneLib.cargoClippy (
-                withArtifacts
-                // {
-                  cargoClippyExtraArgs = "--all-targets -- --deny warnings";
-                }
-              );
+              crate-clippy = craneChecks.clippy;
 
               # The built plugin's hook scripts: shellcheck, then
               # tests/plugin/hooks.bats with a stub `git-worktree-manager`
