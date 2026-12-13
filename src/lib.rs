@@ -12,6 +12,7 @@ mod string_enum;
 
 pub mod archive;
 pub mod backup;
+pub mod branch_name;
 pub mod build_root;
 pub mod cli;
 pub mod commands;

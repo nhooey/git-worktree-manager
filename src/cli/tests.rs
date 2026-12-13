@@ -95,6 +95,17 @@ fn test_every_command_parses_with_its_options() {
         ],
         &["sweep", "--unattended", "--dry-run", "--format", "json"],
         &[
+            "new",
+            "rate-limit-cache",
+            "--from",
+            "origin/main",
+            "--who",
+            "alice",
+            "--allow-name",
+            "--format",
+            "json",
+        ],
+        &[
             "finish",
             "wt",
             "--abandon",

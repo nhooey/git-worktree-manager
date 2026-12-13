@@ -5,12 +5,14 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::branch_name;
 use crate::cli::{DefaultBranchArg, Format, FormatArg, RepositoryArg};
 use crate::commands::{Status, append_event, print_json, resolve_who};
 use crate::locate::Reach;
 use crate::lock;
 use crate::model::Note;
 use crate::model::event::EventKind;
+use crate::model::facts::RepositoryFacts;
 use crate::model::ids::{AttentionCode, CommandName};
 use crate::model::report::SCHEMA;
 use crate::read;
@@ -32,6 +34,9 @@ pub struct Args {
     /// Who holds the lock (default: $WORKTREE_MANAGER_WHO, $WORKTREES_WHO, or $USER)
     #[arg(long, value_name = "text")]
     pub who: Option<String>,
+    /// Allow a branch name that does not follow naming rules
+    #[arg(long)]
+    pub allow_name: bool,
     #[command(flatten)]
     pub repository: RepositoryArg,
     #[command(flatten)]
@@ -59,6 +64,18 @@ pub fn default_path(checkout: &Path, branch: &str) -> PathBuf {
     PathBuf::from(base).join(branch)
 }
 
+/// Every existing local and remote-tracking branch short name in `facts`.
+fn existing_branch_names(facts: &RepositoryFacts) -> Vec<&str> {
+    let local = facts.branches.iter().map(|b| b.name.as_str());
+    let remote = facts.remote_refs.iter().filter_map(|r| {
+        r.name
+            .strip_prefix("refs/remotes/")
+            .and_then(|rest| rest.split_once('/'))
+            .map(|(_, branch)| branch)
+    });
+    local.chain(remote).collect()
+}
+
 pub fn run(args_in: &Args, system: &mut impl System) -> Result<Status, Failure> {
     let source = match &args_in.repository.repository {
         Some(path) => Source::Repository(path),
@@ -80,6 +97,12 @@ pub fn run(args_in: &Args, system: &mut impl System) -> Result<Status, Failure> 
         ..target
     };
     let facts = read::repository(system, &target, false)?;
+    if !args_in.allow_name {
+        let existing = existing_branch_names(&facts);
+        if let Err(error) = branch_name::validate_branch_name(&args_in.branch, &existing) {
+            return Err(Failure::step_failed(error.to_string()));
+        }
+    }
     let warnings = attention::stale_main(&facts);
     for warning in &warnings {
         system.warn(&format!("warning: {}", warning.detail));
