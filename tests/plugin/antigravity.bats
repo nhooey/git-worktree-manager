@@ -15,13 +15,16 @@
   [ "$status" -eq 0 ]
 }
 
-@test "hooks.json wires PreToolUse matcher and resolved store binary path" {
+@test "hooks.json wires PreToolUse matcher under a plugin-scoped hook name" {
+  run jq -e 'has("hooks") | not' "$PLUGIN_ROOT/hooks.json"
+  [ "$status" -eq 0 ]
+
   run jq -e \
-    '.hooks.PreToolUse[0].matcher == "write_file|edit_file|read_file"' \
+    '.["git-worktree-manager"].PreToolUse[0].matcher == "write_file|edit_file|read_file|write_to_file|replace_file_content|multi_replace_file_content|view_file"' \
     "$PLUGIN_ROOT/hooks.json"
   [ "$status" -eq 0 ]
 
-  run jq -r '.hooks.PreToolUse[0].hooks[0].command' "$PLUGIN_ROOT/hooks.json"
+  run jq -r '.["git-worktree-manager"].PreToolUse[0].hooks[0].command' "$PLUGIN_ROOT/hooks.json"
   [ "$status" -eq 0 ]
   [ "$output" = "$EXPECTED_BIN hook pre-tool-use" ]
 
@@ -30,7 +33,7 @@
 }
 
 @test "wired hook command passes through non-file tool calls" {
-  cmd=$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$PLUGIN_ROOT/hooks.json")
+  cmd=$(jq -r '.["git-worktree-manager"].PreToolUse[0].hooks[0].command' "$PLUGIN_ROOT/hooks.json")
   run bash -c "$cmd < \"\$1\"" -- "$DENY_FIXTURE"
   [ "$status" -eq 0 ]
   [ -z "$output" ]
