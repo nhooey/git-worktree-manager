@@ -14,6 +14,7 @@ pub mod archive;
 pub mod backup;
 pub mod branch_name;
 pub mod build_root;
+pub mod checkouts;
 pub mod cli;
 pub mod commands;
 pub mod disk;

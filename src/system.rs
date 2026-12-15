@@ -209,6 +209,13 @@ pub trait System {
     /// Copies `from` to `to`, which must not exist yet.
     fn copy_new(&mut self, from: &Path, to: &Path) -> Result<(), Failure>;
 
+    /// Atomically renames `from` to `to`, creating `to`'s parent folders.
+    fn rename(&mut self, from: &Path, to: &Path) -> Result<(), Failure>;
+
+    /// Creates a symbolic link at `link` pointing to `target`, creating
+    /// `link`'s parent folders.
+    fn symlink(&mut self, target: &Path, link: &Path) -> Result<(), Failure>;
+
     /// Appends `line` to `path` in one `write` to a file opened with
     /// `O_APPEND`, creating its folders, so lines from processes running at
     /// once never interleave.

@@ -4,6 +4,7 @@
 
 pub mod archive;
 pub mod branches;
+pub mod checkouts;
 pub mod claim;
 pub mod clean;
 pub mod disk;
@@ -128,7 +129,7 @@ pub fn append_event(system: &mut impl System, common_dir: &Path, kind: EventKind
 }
 
 /// Each command's shortest arguments and its name, which the tests parse.
-pub const EXAMPLES: [(&[&str], CommandName); 26] = [
+pub const EXAMPLES: [(&[&str], CommandName); 30] = [
     (&["status"], CommandName::Status),
     (&["sweep", "--dry-run"], CommandName::Sweep),
     (&["new", "fix"], CommandName::New),
@@ -138,6 +139,28 @@ pub const EXAMPLES: [(&[&str], CommandName); 26] = [
     (&["recover", "fix"], CommandName::Recover),
     (&["preview", "combo", "fix"], CommandName::Preview),
     (&["branches"], CommandName::Branches),
+    (
+        &["checkouts", "status", "--catalog", "catalog.json"],
+        CommandName::CheckoutsStatus,
+    ),
+    (
+        &["checkouts", "plan", "--catalog", "catalog.json"],
+        CommandName::CheckoutsPlan,
+    ),
+    (
+        &[
+            "checkouts",
+            "apply",
+            "--catalog",
+            "catalog.json",
+            "--dry-run",
+        ],
+        CommandName::CheckoutsApply,
+    ),
+    (
+        &["checkouts", "verify", "--catalog", "catalog.json"],
+        CommandName::CheckoutsVerify,
+    ),
     (&["archive", "write"], CommandName::ArchiveWrite),
     (&["archive", "verify"], CommandName::ArchiveVerify),
     (&["archive", "list"], CommandName::ArchiveList),

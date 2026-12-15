@@ -55,6 +55,9 @@ pub enum Command {
     Preview(commands::preview::Args),
     /// Report or apply branch tidying: delete merged branches and rebase clean ones
     Branches(commands::branches::Args),
+    /// Observe, plan, apply, and verify canonical local checkouts against a catalog
+    #[command(subcommand)]
+    Checkouts(commands::checkouts::Command),
     /// Write, verify, list and restore archives in the local backup
     #[command(subcommand)]
     Archive(commands::archive::Command),
@@ -91,6 +94,14 @@ impl Command {
             Self::Recover(_) => CommandName::Recover,
             Self::Preview(_) => CommandName::Preview,
             Self::Branches(_) => CommandName::Branches,
+            Self::Checkouts(commands::checkouts::Command::Status(_)) => {
+                CommandName::CheckoutsStatus
+            }
+            Self::Checkouts(commands::checkouts::Command::Plan(_)) => CommandName::CheckoutsPlan,
+            Self::Checkouts(commands::checkouts::Command::Apply(_)) => CommandName::CheckoutsApply,
+            Self::Checkouts(commands::checkouts::Command::Verify(_)) => {
+                CommandName::CheckoutsVerify
+            }
             Self::Archive(Archive::Write(_)) => CommandName::ArchiveWrite,
             Self::Archive(Archive::Verify(_)) => CommandName::ArchiveVerify,
             Self::Archive(Archive::List(_)) => CommandName::ArchiveList,
@@ -118,6 +129,10 @@ impl Command {
             Self::Status(args) => return args.format.format == ReportFormat::Json,
             Self::Sweep(args) => return args.format.format == ReportFormat::Json,
             Self::Branches(args) => return args.format.format == ReportFormat::Json,
+            Self::Checkouts(commands::checkouts::Command::Status(args)) => &args.format,
+            Self::Checkouts(commands::checkouts::Command::Plan(args)) => &args.format,
+            Self::Checkouts(commands::checkouts::Command::Apply(args)) => &args.format,
+            Self::Checkouts(commands::checkouts::Command::Verify(args)) => &args.format,
             Self::Hook(commands::hook::Command::Install(args)) => &args.format,
             Self::Hook(commands::hook::Command::Uninstall(args)) => &args.format,
             Self::Hook(_) => return false,
@@ -252,6 +267,7 @@ fn dispatch(command: &Command, system: &mut impl System) -> Result<Status, Failu
         Command::Recover(args) => commands::recover::run(args, system),
         Command::Preview(args) => commands::preview::run(args, system),
         Command::Branches(args) => commands::branches::run(args, system),
+        Command::Checkouts(command) => commands::checkouts::run(command, system),
         Command::Archive(command) => commands::archive::run(command, system),
         Command::Clean(args) => commands::clean::run(args, system),
         Command::Env(args) => commands::env::run(args, system),
