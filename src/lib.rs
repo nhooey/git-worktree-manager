@@ -17,6 +17,7 @@ pub mod build_root;
 pub mod checkouts;
 pub mod cli;
 pub mod commands;
+pub mod config;
 pub mod disk;
 pub mod environment;
 pub mod hook;

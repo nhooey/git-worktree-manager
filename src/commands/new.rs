@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::branch_name;
+use crate::checkouts::trust::{SystemTrustFs, TrustRegistry};
 use crate::cli::{DefaultBranchArg, Format, FormatArg, RepositoryArg};
 use crate::commands::{Status, append_event, print_json, resolve_who};
+use crate::config::{LayoutConfig, LayoutOverrides};
 use crate::locate::Reach;
 use crate::lock;
 use crate::model::Note;
@@ -22,15 +24,36 @@ use crate::targets::{Source, Target, targets};
 
 #[derive(clap::Args, Clone, Debug, PartialEq, Eq)]
 pub struct Args {
-    /// The new branch name
-    #[arg(value_name = "branch")]
-    pub branch: String,
+    /// The new branch name (positional; alternative to --branch)
+    #[arg(
+        value_name = "branch",
+        conflicts_with = "branch_opt",
+        required_unless_present = "branch_opt"
+    )]
+    pub branch_pos: Option<String>,
+    /// The new branch name (may contain `/`)
+    #[arg(
+        long = "branch",
+        value_name = "ref",
+        conflicts_with = "branch_pos",
+        required_unless_present = "branch_pos"
+    )]
+    pub branch_opt: Option<String>,
+    /// Single flat workspace directory slug (rejects `/`, `..`, empty; default: branch with `/` -> `--`)
+    #[arg(long, value_name = "slug")]
+    pub workspace: Option<String>,
     /// Starting commit or ref (default: origin/<default>)
     #[arg(long, value_name = "ref")]
     pub from: Option<String>,
-    /// Where to create the worktree (default: <checkout>.worktrees/<branch>)
+    /// Explicit worktree directory (overrides --workspaces-root / default layout)
     #[arg(long, value_name = "dir")]
     pub path: Option<PathBuf>,
+    /// Canonical repositories root (overrides GIT_WORKTREE_MANAGER_REPOS_ROOT / config.toml)
+    #[arg(long = "repos-root", alias = "root", value_name = "dir")]
+    pub repos_root: Option<PathBuf>,
+    /// Linked workspaces root (overrides GIT_WORKTREE_MANAGER_WORKSPACES_ROOT / config.toml; falls back to sibling <repo>.worktrees/)
+    #[arg(long = "workspaces-root", value_name = "dir")]
+    pub workspaces_root: Option<PathBuf>,
     /// Who holds the lock (default: $WORKTREE_MANAGER_WHO, $WORKTREES_WHO, or $USER)
     #[arg(long, value_name = "text")]
     pub who: Option<String>,
@@ -45,11 +68,22 @@ pub struct Args {
     pub format: FormatArg,
 }
 
+impl Args {
+    /// The resolved branch name from either positional `<branch>` or `--branch <ref>`.
+    pub fn branch(&self) -> &str {
+        self.branch_opt
+            .as_deref()
+            .or(self.branch_pos.as_deref())
+            .unwrap_or_default()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Report {
     pub schema: u32,
     pub command: CommandName,
     pub worktree: PathBuf,
+    pub workspace: String,
     pub branch: String,
     pub from: String,
     pub reason: String,
@@ -57,11 +91,57 @@ pub struct Report {
     pub warnings: Vec<Note<AttentionCode>>,
 }
 
-/// Default worktree folder `<checkout>.worktrees/<branch>`.
-pub fn default_path(checkout: &Path, branch: &str) -> PathBuf {
+/// Validates a single flat workspace directory slug, rejecting empty strings,
+/// `.`, `..`, path separators (`/` or `\`), or embedded `..` traversal.
+pub fn validate_workspace_slug(slug: &str) -> Result<String, Failure> {
+    let trimmed = slug.trim();
+    if trimmed.is_empty()
+        || trimmed != slug
+        || matches!(trimmed, "." | "..")
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.contains('\0')
+    {
+        return Err(Failure::step_failed(format!(
+            "invalid --workspace slug '{slug}': must be a single flat directory segment without '/', '\\', '..', or surrounding whitespace"
+        )));
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Deterministically derives a flat single-segment workspace slug from a branch
+/// name by encoding `/` as `--` (e.g. `feat/foo` -> `feat--foo`).
+pub fn derive_workspace_slug(branch: &str) -> Result<String, Failure> {
+    let encoded = branch.replace('/', "--");
+    validate_workspace_slug(&encoded)
+}
+
+/// Default worktree folder for `checkout` and flat `workspace_slug`:
+///
+/// - When both `repos_root` and `workspaces_root` are configured and `checkout`
+///   lives under `repos_root`, allocates `<workspaces_root>/<relpath>/<workspace_slug>`.
+/// - Otherwise falls back neutrally to sibling `<checkout>.worktrees/<workspace_slug>`.
+pub fn allocate_workspace_path(
+    checkout: &Path,
+    workspace_slug: &str,
+    repos_root: Option<&Path>,
+    workspaces_root: Option<&Path>,
+) -> PathBuf {
+    if let (Some(repos), Some(workspaces)) = (repos_root, workspaces_root)
+        && let Ok(rel) = checkout.strip_prefix(repos)
+        && !rel.as_os_str().is_empty()
+    {
+        return workspaces.join(rel).join(workspace_slug);
+    }
+    default_path(checkout, workspace_slug)
+}
+
+/// Legacy sibling worktree folder `<checkout>.worktrees/<workspace_slug>`.
+pub fn default_path(checkout: &Path, workspace_slug: &str) -> PathBuf {
     let mut base = checkout.as_os_str().to_os_string();
     base.push(".worktrees");
-    PathBuf::from(base).join(branch)
+    PathBuf::from(base).join(workspace_slug)
 }
 
 /// Every existing local and remote-tracking branch short name in `facts`.
@@ -97,9 +177,14 @@ pub fn run(args_in: &Args, system: &mut impl System) -> Result<Status, Failure> 
         ..target
     };
     let facts = read::repository(system, &target, false)?;
+    let branch = args_in.branch();
+    let workspace_slug = match &args_in.workspace {
+        Some(slug) => validate_workspace_slug(slug)?,
+        None => derive_workspace_slug(branch)?,
+    };
     if !args_in.allow_name {
         let existing = existing_branch_names(&facts);
-        if let Err(error) = branch_name::validate_branch_name(&args_in.branch, &existing) {
+        if let Err(error) = branch_name::validate_branch_name(branch, &existing) {
             return Err(Failure::step_failed(error.to_string()));
         }
     }
@@ -119,10 +204,38 @@ pub fn run(args_in: &Args, system: &mut impl System) -> Result<Status, Failure> 
                 )
             })?,
     };
+    let layout = LayoutConfig::load(
+        system,
+        &LayoutOverrides {
+            repos_root: args_in.repos_root.as_deref(),
+            workspaces_root: args_in.workspaces_root.as_deref(),
+            ..LayoutOverrides::default()
+        },
+    )?;
+    let resolved_checkout = system
+        .real_path(&facts.path)
+        .unwrap_or_else(|_| facts.path.clone());
+    let resolved_repos = layout
+        .repos_root
+        .as_deref()
+        .map(|p| system.real_path(p).unwrap_or_else(|_| p.to_path_buf()));
+    let resolved_workspaces = layout
+        .workspaces_root
+        .as_deref()
+        .map(|p| system.real_path(p).unwrap_or_else(|_| p.to_path_buf()));
+
     let dir = match &args_in.path {
         Some(path) => path.clone(),
-        None => default_path(&facts.path, &args_in.branch),
+        None => allocate_workspace_path(
+            &resolved_checkout,
+            &workspace_slug,
+            resolved_repos.as_deref(),
+            resolved_workspaces.as_deref(),
+        ),
     };
+    if let Some(parent) = dir.parent() {
+        system.create_dir(parent)?;
+    }
     let who = resolve_who(args_in.who.as_deref(), system.environment());
     let reason = lock::format_reason(&who, system.now());
 
@@ -135,7 +248,7 @@ pub fn run(args_in: &Args, system: &mut impl System) -> Result<Status, Failure> 
             OsStr::new("--reason"),
             OsStr::new(&reason),
             OsStr::new("-b"),
-            OsStr::new(&args_in.branch),
+            OsStr::new(branch),
             dir.as_os_str(),
             OsStr::new(&from),
         ]),
@@ -149,12 +262,27 @@ pub fn run(args_in: &Args, system: &mut impl System) -> Result<Status, Failure> 
     }
     let worktree = system.real_path(&dir).unwrap_or(dir);
 
+    // Register per-workspace trust for installed harnesses (Claude Code, Codex,
+    // Antigravity) on this specific created workspace path only.
+    let trust_registry = TrustRegistry::default_adapters();
+    let trust_res = {
+        let mut fs = SystemTrustFs::new(system);
+        trust_registry.reconcile(&mut fs, std::slice::from_ref(&worktree))
+    };
+    if let Err(error) = trust_res {
+        system.warn(&format!(
+            "warning: failed to register workspace trust for {}: {}",
+            worktree.display(),
+            error.detail
+        ));
+    }
+
     append_event(
         system,
         &facts.common_dir,
         EventKind::WorktreeNew {
             worktree: worktree.clone(),
-            branch: args_in.branch.clone(),
+            branch: branch.to_owned(),
             from: from.clone(),
             reason: reason.clone(),
         },
@@ -164,7 +292,8 @@ pub fn run(args_in: &Args, system: &mut impl System) -> Result<Status, Failure> 
         schema: SCHEMA,
         command: CommandName::New,
         worktree: worktree.clone(),
-        branch: args_in.branch.clone(),
+        workspace: workspace_slug,
+        branch: branch.to_owned(),
         from,
         reason,
         warnings,

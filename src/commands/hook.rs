@@ -13,6 +13,7 @@ use serde::Serialize;
 use crate::build_root;
 use crate::cli::{DefaultBranchArg, DryRunArg, Format, FormatArg, RepositoryArg};
 use crate::commands::{Status, print_json};
+use crate::config::{LayoutConfig, LayoutOverrides};
 use crate::hook::install::{self, Existing, GcRootAction, InstallAction, UninstallAction};
 use crate::hook::{self, COMMITTED, HookKind};
 use crate::model::ids::{CommandName, DefaultSource};
@@ -36,8 +37,8 @@ pub enum Command {
     Install(InstallArgs),
     /// Remove only the git hook shims installed by this program
     Uninstall(UninstallArgs),
-    /// Evaluate an Antigravity PreToolUse payload on stdin and allow file tools targeting the active workspace's sibling `.worktrees/`
-    PreToolUse,
+    /// Evaluate an Antigravity PreToolUse payload on stdin and allow file tools targeting the active workspace's linked worktree or owning repo
+    PreToolUse(PreToolUseArgs),
 }
 
 #[derive(clap::Args, Clone, Debug, PartialEq, Eq)]
@@ -78,6 +79,16 @@ pub struct InstallArgs {
     pub dry_run: DryRunArg,
     #[command(flatten)]
     pub format: FormatArg,
+}
+
+#[derive(clap::Args, Clone, Debug, PartialEq, Eq, Default)]
+pub struct PreToolUseArgs {
+    /// Canonical repositories root (overrides GIT_WORKTREE_MANAGER_REPOS_ROOT / config.toml)
+    #[arg(long = "repos-root", alias = "root", value_name = "dir")]
+    pub repos_root: Option<PathBuf>,
+    /// Linked workspaces root (overrides GIT_WORKTREE_MANAGER_WORKSPACES_ROOT / config.toml)
+    #[arg(long = "workspaces-root", value_name = "dir")]
+    pub workspaces_root: Option<PathBuf>,
 }
 
 #[derive(clap::Args, Clone, Debug, PartialEq, Eq)]
@@ -166,8 +177,8 @@ pub fn run(command: &Command, system: &mut impl System) -> Result<Status, Failur
         }
         Command::Install(args) => run_install(args, system),
         Command::Uninstall(args) => run_uninstall(args, system),
-        Command::PreToolUse => {
-            pre_tool_use(system);
+        Command::PreToolUse(args) => {
+            pre_tool_use(args, system);
             Ok(Status::Done)
         }
     }
@@ -175,11 +186,26 @@ pub fn run(command: &Command, system: &mut impl System) -> Result<Status, Failur
 
 // pre-tool-use ----------------------------------------------------------------
 
-fn pre_tool_use(system: &mut impl System) {
+fn pre_tool_use(args: &PreToolUseArgs, system: &mut impl System) {
     let Ok(input) = system.stdin() else {
         return;
     };
-    if hook::pre_tool_use::evaluate(&input, system) == hook::pre_tool_use::Decision::Allow {
+    let layout = LayoutConfig::load(
+        system,
+        &LayoutOverrides {
+            repos_root: args.repos_root.as_deref(),
+            workspaces_root: args.workspaces_root.as_deref(),
+            ..LayoutOverrides::default()
+        },
+    )
+    .unwrap_or_default();
+    let decision = hook::pre_tool_use::evaluate_with_roots(
+        &input,
+        system,
+        layout.repos_root.as_deref(),
+        layout.workspaces_root.as_deref(),
+    );
+    if decision == hook::pre_tool_use::Decision::Allow {
         let _ = system.print(hook::pre_tool_use::ALLOW_JSON);
     }
 }

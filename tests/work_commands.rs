@@ -578,3 +578,126 @@ fn test_recover_from_log_alone_without_archive() {
         "{logged:#?}"
     );
 }
+
+#[test]
+fn test_new_decouples_workspace_from_branch_allocates_in_workspaces_root_and_registers_trust() {
+    let s = Sandbox::new();
+    let home = s.var("HOME");
+    let repos_root = join(&home, "code/repos");
+    let workspaces_root = join(&home, "code/workspaces");
+
+    // Set up harness configs so per-workspace trust registration is verified.
+    fs::create_dir_all(join(&home, ".gemini/antigravity-cli")).expect("agy dir");
+    fs::write(
+        join(&home, ".gemini/antigravity-cli/settings.json"),
+        r#"{"trustedWorkspaces":[]}"#,
+    )
+    .expect("agy settings");
+    fs::write(join(&home, ".claude.json"), r#"{"projects":{}}"#).expect("claude settings");
+    fs::create_dir_all(join(&home, ".codex")).expect("codex dir");
+    fs::write(join(&home, ".codex/config.toml"), "").expect("codex settings");
+
+    // Place a cloned repo under ~/code/repos/<fqdn>/<ns>/<repo>.
+    let seed = s.cloned();
+    let repo = join(&repos_root, "github.com/nhooey/app");
+    fs::create_dir_all(Path::new(&repo).parent().expect("parent")).expect("repos parent");
+    fs::rename(&seed, &repo).expect("move repo into code/repos");
+
+    // 1. Neutral fallback (no repos_root/workspaces_root configured):
+    //    `--branch feat/neutral-check` creates sibling `<repo>.worktrees/feat--neutral-check`.
+    let neutral = s.run(
+        &["new", "--branch", "feat/neutral-check", "--who", "alice"],
+        Some(&repo),
+        &[],
+    );
+    assert_eq!(neutral.code, 0, "{}{}", neutral.stderr, neutral.stdout);
+    let expected_neutral = real(&format!("{repo}.worktrees/feat--neutral-check"));
+    assert_eq!(neutral.stdout.trim(), expected_neutral);
+
+    // 2. With `--repos-root` + `--workspaces-root`:
+    //    `--branch feat/foo-bar` derives flat slug `feat--foo-bar` under
+    //    `<workspaces_root>/github.com/nhooey/app/feat--foo-bar` and prints path.
+    let ran = s.run(
+        &[
+            "new",
+            "--branch",
+            "feat/foo-bar",
+            "--repos-root",
+            &repos_root,
+            "--workspaces-root",
+            &workspaces_root,
+            "--who",
+            "alice",
+        ],
+        Some(&repo),
+        &[],
+    );
+    assert_eq!(ran.code, 0, "{}{}", ran.stderr, ran.stdout);
+    let allocated = ran.stdout.trim();
+    let expected = real(&join(
+        &workspaces_root,
+        "github.com/nhooey/app/feat--foo-bar",
+    ));
+    assert_eq!(allocated, expected);
+    assert!(exists(allocated));
+
+    // Per-workspace trust registered for the exact created workspace path,
+    // never wholesale-trusting `repos_root` or `workspaces_root`.
+    let claude = sandbox::read(&join(&home, ".claude.json"));
+    assert!(claude.contains(allocated), "claude: {claude}");
+    assert!(!claude.contains(&format!("\"{workspaces_root}\"")));
+    let codex = sandbox::read(&join(&home, ".codex/config.toml"));
+    assert!(codex.contains(allocated), "codex: {codex}");
+    let agy = sandbox::read(&join(&home, ".gemini/antigravity-cli/settings.json"));
+    assert!(agy.contains(allocated), "agy: {agy}");
+
+    // 3. Explicit `--workspace custom-slug` decouples directory from slash branch
+    //    (loaded via environment variables).
+    let custom = s.run(
+        &[
+            "new",
+            "--branch",
+            "feat/deep/rate-limit",
+            "--workspace",
+            "custom-slug",
+            "--who",
+            "alice",
+            "--format",
+            "json",
+        ],
+        Some(&repo),
+        &[
+            ("GIT_WORKTREE_MANAGER_REPOS_ROOT", repos_root.as_str()),
+            (
+                "GIT_WORKTREE_MANAGER_WORKSPACES_ROOT",
+                workspaces_root.as_str(),
+            ),
+        ],
+    );
+    assert_eq!(custom.code, 0, "{}{}", custom.stderr, custom.stdout);
+    let report: Value = serde_json::from_str(&custom.stdout).expect("JSON");
+    assert_eq!(report["branch"], "feat/deep/rate-limit");
+    assert_eq!(report["workspace"], "custom-slug");
+    assert_eq!(
+        report["worktree"].as_str().expect("wt"),
+        real(&join(&workspaces_root, "github.com/nhooey/app/custom-slug"))
+    );
+
+    // 3. Invalid `--workspace` slugs (`/`, `..`, empty) are rejected cleanly.
+    for bad in ["feat/nested", "..", "a..b", ""] {
+        let rejected = s.run(
+            &[
+                "new",
+                "--branch",
+                "feat/rejected-case",
+                "--workspace",
+                bad,
+                "--who",
+                "alice",
+            ],
+            Some(&repo),
+            &[],
+        );
+        assert_ne!(rejected.code, 0, "bad slug {bad:?} should be rejected");
+    }
+}

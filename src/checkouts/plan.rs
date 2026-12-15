@@ -8,22 +8,28 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::catalog::RepoId;
-use super::diff::{DeltaKind, DiffResult};
+use super::diff::{DeltaKind, DiffResult, is_case_only_difference};
 use super::observe::{ObservedCheckout, ObservedCheckouts};
 use crate::backup;
 
 /// Options controlling plan generation.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlanOptions {
+    /// Optional external linked workspaces root. When `None` (and
+    /// `observed.workspaces_root` is `None`), falls back neutrally to sibling
+    /// `<repo>.worktrees/`.
+    pub workspaces_root: Option<PathBuf>,
     /// Backup root (`~/backups/git-archive`) for retiring checkouts.
     pub backup_root: Option<PathBuf>,
     /// Whether to remove an archived/absent checkout after bare-repo archiving
     /// succeeds (only allowed when the checkout has no dirty/untracked/stash
     /// state).
     pub confirm_retire: bool,
-    /// Optional `~/code` symlink path to swap atomically after moves.
+    /// Only plan missing checkouts (clone and trust newly provisioned repos).
+    pub only_missing: bool,
+    /// Optional views symlink path to swap atomically after moves.
     pub code_symlink: Option<PathBuf>,
-    /// Target path for the `~/code` symlink swap.
+    /// Target path for the views symlink swap.
     pub code_target: Option<PathBuf>,
 }
 
@@ -143,6 +149,8 @@ pub enum OpKind {
         id: RepoId,
         checkout_path: PathBuf,
         worktrees_path: PathBuf,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        workspace_paths: Vec<PathBuf>,
     },
     ArchiveCheckout {
         id: RepoId,
@@ -181,7 +189,7 @@ impl CheckoutPlan {
     }
 }
 
-/// Sibling `<repo>.worktrees` path for a checkout at `path`.
+/// Legacy sibling `<repo>.worktrees` path for a checkout at `path`.
 pub fn sibling_worktrees_path(path: &Path) -> PathBuf {
     let name = path
         .file_name()
@@ -190,6 +198,269 @@ pub fn sibling_worktrees_path(path: &Path) -> PathBuf {
     match path.parent() {
         Some(parent) => parent.join(name),
         None => PathBuf::from(name),
+    }
+}
+
+/// Effective workspaces root from `options` or `observed`, if configured.
+fn effective_workspaces_root<'a>(
+    observed: &'a ObservedCheckouts,
+    options: &'a PlanOptions,
+) -> Option<&'a Path> {
+    options
+        .workspaces_root
+        .as_deref()
+        .or(observed.workspaces_root.as_deref())
+}
+
+/// Canonical workspaces container path for `id` and destination `dest`:
+/// `${workspaces_root}/${forge}/${owner}/${repo}` when configured, or sibling
+/// `<dest>.worktrees` when `workspaces_root` is unconfigured.
+fn workspaces_path_for(
+    id: &RepoId,
+    dest: &Path,
+    observed: &ObservedCheckouts,
+    options: &PlanOptions,
+) -> PathBuf {
+    match effective_workspaces_root(observed, options) {
+        Some(root) => id.workspaces_path(root),
+        None => sibling_worktrees_path(dest),
+    }
+}
+
+/// Flattens a relative path (e.g. `feat/alpha`) into a single directory segment
+/// (`feat--alpha`).
+fn flatten_rel_slug(rel: &Path) -> String {
+    let parts: Vec<String> = rel
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    if parts.is_empty() {
+        "workspace".to_owned()
+    } else {
+        parts.join("--")
+    }
+}
+
+/// Whether `path` lies inside `~/.gemini/antigravity-cli/worktrees/`.
+fn strip_antigravity_worktrees_prefix(path: &Path) -> Option<PathBuf> {
+    let comps: Vec<std::path::Component<'_>> = path.components().collect();
+    for idx in 0..comps.len().saturating_sub(2) {
+        if let (
+            std::path::Component::Normal(a),
+            std::path::Component::Normal(b),
+            std::path::Component::Normal(c),
+        ) = (comps[idx], comps[idx + 1], comps[idx + 2])
+            && a == ".gemini"
+            && b == "antigravity-cli"
+            && c == "worktrees"
+        {
+            let tail: PathBuf = comps[idx + 3..].iter().collect();
+            if !tail.as_os_str().is_empty() {
+                return Some(tail);
+            }
+        }
+    }
+    None
+}
+
+/// Planned worktree relocations for one checkout across all 4 legacy layouts
+/// (`<repo>.worktrees/`, `<repo>/.worktrees/`, `<repo>/.claude/worktrees/`,
+/// `~/.gemini/antigravity-cli/worktrees/`) plus prior containers under
+/// `workspaces_root` (such as `workspaces/local/...` on `moved_from` promotion
+/// or case-only APFS renames).
+struct RelocatedWorktrees {
+    /// Ops that must run BEFORE `MoveCheckout` (in-repo worktree dirs).
+    pre_move_ops: Vec<PlannedOp>,
+    /// Ops that run AFTER `MoveCheckout` (external worktree containers/dirs).
+    post_move_ops: Vec<PlannedOp>,
+    /// Final paths of every linked worktree (passed explicitly to `git worktree repair`).
+    final_paths: Vec<PathBuf>,
+}
+
+fn plan_worktree_relocations(
+    id: &RepoId,
+    source: &Path,
+    dest: &Path,
+    obs: &ObservedCheckout,
+    observed: &ObservedCheckouts,
+    options: &PlanOptions,
+    move_op_id: Option<&OpId>,
+) -> RelocatedWorktrees {
+    let dst_wt = workspaces_path_for(id, dest, observed, options);
+    let ws_root = effective_workspaces_root(observed, options);
+    let legacy_sibling = sibling_worktrees_path(source);
+
+    // Fast path: if every linked worktree sits directly inside one external
+    // container (`<source>.worktrees` or a prior container under `ws_root`),
+    // relocate the entire container directory in one atomic move (preserving
+    // two-step APFS case-only renames in `workspaces/`).
+    if !obs.worktrees.is_empty() {
+        let single_external_container = if obs
+            .worktrees
+            .iter()
+            .all(|wt| wt.parent() == Some(legacy_sibling.as_path()))
+        {
+            Some(legacy_sibling.clone())
+        } else if let Some(ws_root) = ws_root {
+            let first_parent = obs.worktrees[0].parent().map(Path::to_path_buf);
+            first_parent.filter(|parent| {
+                parent != &dst_wt
+                    && parent != ws_root
+                    && parent.starts_with(ws_root)
+                    && obs
+                        .worktrees
+                        .iter()
+                        .all(|wt| wt.parent() == Some(parent.as_path()))
+            })
+        } else {
+            None
+        };
+
+        if let Some(src_container) = single_external_container {
+            let wt_op_id = format!("move-worktrees:{id}");
+            let wt_temp = is_case_only_difference(&src_container, &dst_wt)
+                .then(|| case_rename_temp_path(&src_container));
+            let mut wt_pre = vec![
+                Condition::PathExists {
+                    path: src_container.clone(),
+                },
+                Condition::SameFilesystem {
+                    source: src_container.clone(),
+                    destination: dst_wt.clone(),
+                },
+            ];
+            if wt_temp.is_none() {
+                wt_pre.push(Condition::PathAbsent {
+                    path: dst_wt.clone(),
+                });
+            }
+            let op = PlannedOp {
+                id: wt_op_id,
+                depends_on: move_op_id.cloned().into_iter().collect(),
+                repo_id: Some(id.clone()),
+                kind: OpKind::MoveWorktrees {
+                    id: id.clone(),
+                    source: src_container.clone(),
+                    destination: dst_wt.clone(),
+                    case_only_temp: wt_temp,
+                },
+                preconditions: wt_pre,
+                postconditions: vec![Condition::PathExists {
+                    path: dst_wt.clone(),
+                }],
+            };
+            let final_paths = obs
+                .worktrees
+                .iter()
+                .map(|wt| match wt.strip_prefix(&src_container) {
+                    Ok(rel) => dst_wt.join(rel),
+                    Err(_) => wt.clone(),
+                })
+                .collect();
+            return RelocatedWorktrees {
+                pre_move_ops: vec![],
+                post_move_ops: vec![op],
+                final_paths,
+            };
+        }
+    }
+
+    // General path: handle all 4 legacy layouts + prior `workspaces_root`
+    // containers (including mixed layouts and nested branch subdirs).
+    let in_repo_dot_worktrees = source.join(".worktrees");
+    let in_repo_claude_worktrees = source.join(".claude").join("worktrees");
+
+    let mut pre_move_ops = Vec::new();
+    let mut post_move_ops = Vec::new();
+    let mut final_paths = Vec::new();
+    let mut used_slugs = BTreeSet::new();
+
+    for wt in &obs.worktrees {
+        if wt.starts_with(&dst_wt) {
+            final_paths.push(wt.clone());
+            continue;
+        }
+        let classified = if let Ok(rel) = wt.strip_prefix(&in_repo_dot_worktrees) {
+            Some((true, flatten_rel_slug(rel)))
+        } else if let Ok(rel) = wt.strip_prefix(&in_repo_claude_worktrees) {
+            Some((true, flatten_rel_slug(rel)))
+        } else if let Ok(rel) = wt.strip_prefix(&legacy_sibling) {
+            Some((false, flatten_rel_slug(rel)))
+        } else if let Some(rel) = strip_antigravity_worktrees_prefix(wt) {
+            let slug = wt
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| flatten_rel_slug(&rel));
+            Some((false, slug))
+        } else if ws_root.is_some_and(|root| wt.starts_with(root)) {
+            let slug = wt
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "workspace".to_owned());
+            Some((false, slug))
+        } else {
+            None
+        };
+
+        let Some((is_in_repo, base_slug)) = classified else {
+            final_paths.push(wt.clone());
+            continue;
+        };
+
+        let mut slug = base_slug.clone();
+        let mut suffix = 2usize;
+        while !used_slugs.insert(slug.clone()) {
+            slug = format!("{base_slug}-{suffix}");
+            suffix += 1;
+        }
+        let dst_path = dst_wt.join(&slug);
+        let wt_temp = is_case_only_difference(wt, &dst_path).then(|| case_rename_temp_path(wt));
+        let mut wt_pre = vec![
+            Condition::PathExists { path: wt.clone() },
+            Condition::SameFilesystem {
+                source: wt.clone(),
+                destination: dst_path.clone(),
+            },
+        ];
+        if wt_temp.is_none() {
+            wt_pre.push(Condition::PathAbsent {
+                path: dst_path.clone(),
+            });
+        }
+        let op = PlannedOp {
+            id: format!("move-worktrees:{id}:{slug}"),
+            depends_on: if is_in_repo {
+                vec![]
+            } else {
+                move_op_id.cloned().into_iter().collect()
+            },
+            repo_id: Some(id.clone()),
+            kind: OpKind::MoveWorktrees {
+                id: id.clone(),
+                source: wt.clone(),
+                destination: dst_path.clone(),
+                case_only_temp: wt_temp,
+            },
+            preconditions: wt_pre,
+            postconditions: vec![Condition::PathExists {
+                path: dst_path.clone(),
+            }],
+        };
+        if is_in_repo {
+            pre_move_ops.push(op);
+        } else {
+            post_move_ops.push(op);
+        }
+        final_paths.push(dst_path);
+    }
+
+    RelocatedWorktrees {
+        pre_move_ops,
+        post_move_ops,
+        final_paths,
     }
 }
 
@@ -225,6 +496,9 @@ pub fn plan(
         Vec::new();
 
     for delta in &diff.deltas {
+        if options.only_missing && delta.kind != DeltaKind::Missing {
+            continue;
+        }
         match delta.kind {
             DeltaKind::Missing => {
                 let (Some(id), Some(dest), Some(clone_url), Some(default_branch)) = (
@@ -236,7 +510,7 @@ pub fn plan(
                     continue;
                 };
                 let clone_op_id = format!("clone:{id}");
-                let worktrees_path = sibling_worktrees_path(&dest);
+                let worktrees_path = workspaces_path_for(&id, &dest, observed, options);
                 ops.push(PlannedOp {
                     id: clone_op_id.clone(),
                     depends_on: vec![],
@@ -258,6 +532,7 @@ pub fn plan(
                         id,
                         checkout_path: dest.clone(),
                         worktrees_path: worktrees_path.clone(),
+                        workspace_paths: vec![],
                     },
                     preconditions: vec![Condition::PathExists { path: dest.clone() }],
                     postconditions: vec![Condition::WorkspaceTrusted {
@@ -279,6 +554,23 @@ pub fn plan(
                     .case_only_rename
                     .then(|| case_rename_temp_path(&source));
 
+                let dst_wt = workspaces_path_for(&id, &dest, observed, options);
+                let relocated = obs.map(|c| {
+                    plan_worktree_relocations(
+                        &id,
+                        &source,
+                        &dest,
+                        c,
+                        observed,
+                        options,
+                        Some(&move_op_id),
+                    )
+                });
+                let pre_move_ids: Vec<OpId> = relocated
+                    .as_ref()
+                    .map(|r| r.pre_move_ops.iter().map(|op| op.id.clone()).collect())
+                    .unwrap_or_default();
+
                 let mut move_pre = vec![
                     Condition::PathExists {
                         path: source.clone(),
@@ -295,76 +587,52 @@ pub fn plan(
                     move_pre.push(Condition::PathAbsent { path: dest.clone() });
                 }
 
-                ops.push(PlannedOp {
-                    id: move_op_id.clone(),
-                    depends_on: vec![],
-                    repo_id: Some(id.clone()),
-                    kind: OpKind::MoveCheckout {
-                        id: id.clone(),
-                        source: source.clone(),
-                        destination: dest.clone(),
-                        case_only_temp: case_only_temp.clone(),
-                    },
-                    preconditions: move_pre,
-                    postconditions: vec![Condition::PathExists { path: dest.clone() }],
-                });
-                moved_paths.insert(source.clone(), (dest.clone(), move_op_id.clone()));
-
-                let src_wt = sibling_worktrees_path(&source);
-                let dst_wt = sibling_worktrees_path(&dest);
-                let has_sibling_worktrees = obs
-                    .map(|c| c.worktrees.iter().any(|wt| wt.starts_with(&src_wt)))
-                    .unwrap_or(false);
-
                 let mut repair_deps = vec![move_op_id.clone()];
-                if has_sibling_worktrees {
-                    let wt_op_id = format!("move-worktrees:{id}");
-                    let wt_temp = delta
-                        .case_only_rename
-                        .then(|| case_rename_temp_path(&src_wt));
-                    let mut wt_pre = vec![
-                        Condition::PathExists {
-                            path: src_wt.clone(),
-                        },
-                        Condition::SameFilesystem {
-                            source: src_wt.clone(),
-                            destination: dst_wt.clone(),
-                        },
-                    ];
-                    if wt_temp.is_none() {
-                        wt_pre.push(Condition::PathAbsent {
-                            path: dst_wt.clone(),
-                        });
+                let mut trust_deps = vec![move_op_id.clone()];
+                let mut relocated_worktrees = Vec::new();
+                if let Some(rel) = relocated {
+                    for op in rel.pre_move_ops {
+                        repair_deps.push(op.id.clone());
+                        trust_deps.push(op.id.clone());
+                        ops.push(op);
                     }
                     ops.push(PlannedOp {
-                        id: wt_op_id.clone(),
-                        depends_on: vec![move_op_id.clone()],
+                        id: move_op_id.clone(),
+                        depends_on: pre_move_ids,
                         repo_id: Some(id.clone()),
-                        kind: OpKind::MoveWorktrees {
+                        kind: OpKind::MoveCheckout {
                             id: id.clone(),
-                            source: src_wt.clone(),
-                            destination: dst_wt.clone(),
-                            case_only_temp: wt_temp,
+                            source: source.clone(),
+                            destination: dest.clone(),
+                            case_only_temp: case_only_temp.clone(),
                         },
-                        preconditions: wt_pre,
-                        postconditions: vec![Condition::PathExists {
-                            path: dst_wt.clone(),
-                        }],
+                        preconditions: move_pre,
+                        postconditions: vec![Condition::PathExists { path: dest.clone() }],
                     });
-                    repair_deps.push(wt_op_id);
+                    for op in rel.post_move_ops {
+                        repair_deps.push(op.id.clone());
+                        trust_deps.push(op.id.clone());
+                        ops.push(op);
+                    }
+                    relocated_worktrees = rel.final_paths;
+                } else {
+                    ops.push(PlannedOp {
+                        id: move_op_id.clone(),
+                        depends_on: vec![],
+                        repo_id: Some(id.clone()),
+                        kind: OpKind::MoveCheckout {
+                            id: id.clone(),
+                            source: source.clone(),
+                            destination: dest.clone(),
+                            case_only_temp: case_only_temp.clone(),
+                        },
+                        preconditions: move_pre,
+                        postconditions: vec![Condition::PathExists { path: dest.clone() }],
+                    });
                 }
+                moved_paths.insert(source.clone(), (dest.clone(), move_op_id.clone()));
 
-                if let Some(checkout) = obs
-                    && !checkout.worktrees.is_empty()
-                {
-                    let relocated_worktrees: Vec<PathBuf> = checkout
-                        .worktrees
-                        .iter()
-                        .map(|wt| match wt.strip_prefix(&src_wt) {
-                            Ok(rel) if has_sibling_worktrees => dst_wt.join(rel),
-                            _ => wt.clone(),
-                        })
-                        .collect();
+                if !relocated_worktrees.is_empty() {
                     ops.push(PlannedOp {
                         id: format!("repair-worktrees:{id}"),
                         depends_on: repair_deps,
@@ -372,7 +640,7 @@ pub fn plan(
                         kind: OpKind::RepairWorktrees {
                             id: id.clone(),
                             checkout_path: dest.clone(),
-                            worktree_paths: relocated_worktrees,
+                            worktree_paths: relocated_worktrees.clone(),
                         },
                         preconditions: vec![Condition::PathExists { path: dest.clone() }],
                         postconditions: vec![Condition::WorktreesValid {
@@ -460,18 +728,21 @@ pub fn plan(
                     });
                 }
 
+                let mut trusted_paths = vec![dest.clone(), dst_wt.clone()];
+                trusted_paths.extend(relocated_worktrees.iter().cloned());
                 ops.push(PlannedOp {
                     id: format!("trust:{id}"),
-                    depends_on: vec![move_op_id.clone()],
+                    depends_on: trust_deps,
                     repo_id: Some(id.clone()),
                     kind: OpKind::RegisterWorkspaceTrust {
                         id: id.clone(),
                         checkout_path: dest.clone(),
-                        worktrees_path: dst_wt.clone(),
+                        worktrees_path: dst_wt,
+                        workspace_paths: relocated_worktrees,
                     },
                     preconditions: vec![Condition::PathExists { path: dest.clone() }],
                     postconditions: vec![Condition::WorkspaceTrusted {
-                        paths: vec![dest.clone(), dst_wt],
+                        paths: trusted_paths,
                     }],
                 });
 
@@ -616,8 +887,10 @@ pub fn plan(
         }
     }
 
-    // Optional atomic `~/code` symlink swap runs after all checkout moves/clones.
-    if let (Some(link_path), Some(target_path)) = (&options.code_symlink, &options.code_target) {
+    // Optional atomic views symlink swap runs after all checkout moves/clones.
+    if !options.only_missing
+        && let (Some(link_path), Some(target_path)) = (&options.code_symlink, &options.code_target)
+    {
         let deps: Vec<OpId> = ops
             .iter()
             .filter(|op| matches!(op.kind, OpKind::Clone { .. } | OpKind::MoveCheckout { .. }))

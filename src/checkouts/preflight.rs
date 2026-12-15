@@ -2,8 +2,9 @@
 //!
 //! Verifies source existence, destination absence (with case-only APFS rename
 //! allowance), absence of move chains/cycles or collisions, same-filesystem
-//! moves, absence of active git locks, `~/code` directory safety before swap,
-//! and zero-data-loss retirement invariants.
+//! moves, absence of active git locks, views symlink safety before swap (never
+//! clobbering any ancestor of managed roots or planned destinations), and
+//! zero-data-loss retirement invariants.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -13,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::diff::is_case_only_difference;
 use super::observe::{ObservedCheckouts, detect_active_locks};
 use super::plan::{CheckoutPlan, OpId, OpKind};
-use crate::system::{Failure, FileKind, System};
+use crate::system::{Failure, FileKind, System, is_inside};
 
 /// Category of preflight failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,7 +174,20 @@ pub fn validate_plan(
                 )?;
             }
             OpKind::SwapCodeSymlink { link_path, .. } => {
-                if let Some(unsafe_entry) = find_unsafe_code_entry(system, link_path)? {
+                if let Some(protected) =
+                    protected_path_under_code_link(system, link_path, plan, observed)
+                {
+                    issues.push(PreflightIssue {
+                        op_id: op.id.clone(),
+                        kind: PreflightIssueKind::UnsafeCodeDir,
+                        path: protected.clone(),
+                        detail: format!(
+                            "{} contains or equals managed root {}; pass a dedicated views symlink path to --code-symlink",
+                            link_path.display(),
+                            protected.display(),
+                        ),
+                    });
+                } else if let Some(unsafe_entry) = find_unsafe_code_entry(system, link_path)? {
                     issues.push(PreflightIssue {
                         op_id: op.id.clone(),
                         kind: PreflightIssueKind::UnsafeCodeDir,
@@ -293,7 +307,47 @@ fn existing_ancestor_volume(system: &impl System, path: &Path) -> Option<u64> {
     None
 }
 
-/// Checks whether `path` (such as `~/code`) is safe to swap with a symlink:
+/// Checks whether `link_path` would clobber `canonical_root`,
+/// `workspaces_root`, or any planned checkout/worktree destination (for example
+/// when `link_path` is an ancestor directory holding managed roots).
+fn protected_path_under_code_link(
+    system: &impl System,
+    link_path: &Path,
+    plan: &CheckoutPlan,
+    observed: &ObservedCheckouts,
+) -> Option<PathBuf> {
+    let resolved_link = system
+        .real_path(link_path)
+        .unwrap_or_else(|_| link_path.to_path_buf());
+    let mut protected: Vec<&Path> = vec![observed.canonical_root.as_path()];
+    if let Some(ws_root) = observed.workspaces_root.as_deref() {
+        protected.push(ws_root);
+    }
+    for op in &plan.operations {
+        match &op.kind {
+            OpKind::Clone { destination, .. }
+            | OpKind::MoveCheckout { destination, .. }
+            | OpKind::MoveWorktrees { destination, .. } => {
+                protected.push(destination.as_path());
+            }
+            _ => {}
+        }
+    }
+    for candidate in protected {
+        if is_inside(candidate, link_path) {
+            return Some(candidate.to_path_buf());
+        }
+        let resolved_candidate = system
+            .real_path(candidate)
+            .unwrap_or_else(|_| candidate.to_path_buf());
+        if is_inside(&resolved_candidate, &resolved_link) {
+            return Some(candidate.to_path_buf());
+        }
+    }
+    None
+}
+
+/// Checks whether `path` is safe to swap with a symlink:
 /// - Missing or already a symlink: safe (`Ok(None)`).
 /// - Regular file or other: unsafe (`Ok(Some(path))`).
 /// - Directory: safe only if every descendant is a symlink, directory, or `.DS_Store`.

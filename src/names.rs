@@ -30,6 +30,9 @@ pub const LAST_SWEEP_FILE: &str = "last-sweep.json";
 /// The floors file, in the config folder.
 pub const FLOOR_FILE: &str = "floor";
 
+/// The optional user configuration file, in the config folder.
+pub const CONFIG_FILE: &str = "config.toml";
+
 /// A repository's own keep patterns, in gitignore syntax.
 pub const KEEP_FILES: [&str; 2] = [".worktree-keep", ".worktreeinclude"];
 
@@ -157,6 +160,13 @@ pub fn floor_file(environment: &Environment) -> Option<PathBuf> {
     environment
         .dir_or_home("XDG_CONFIG_HOME", ".config")
         .map(|config| config.join(PROGRAM).join(FLOOR_FILE))
+}
+
+/// `${XDG_CONFIG_HOME:-~/.config}/<program>/config.toml`.
+pub fn config_file(environment: &Environment) -> Option<PathBuf> {
+    environment
+        .dir_or_home("XDG_CONFIG_HOME", ".config")
+        .map(|config| config.join(PROGRAM).join(CONFIG_FILE))
 }
 
 /// `~/backups/git-archive`.

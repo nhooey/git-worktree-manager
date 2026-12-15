@@ -326,7 +326,7 @@ mod tests {
             clone_url: format!("git@github.com:nhooey/{repo}.git"),
             default_branch: "main".to_owned(),
             fork: false,
-            id: RepoId::new("github", "nhooey", repo),
+            id: RepoId::new("github.com", "nhooey", repo),
             moved_from: vec![],
             provenance: vec!["github/repos.nix".to_owned()],
             topics: vec![],
@@ -360,6 +360,7 @@ mod tests {
     fn snapshot(checkouts: Vec<ObservedCheckout>) -> ObservedCheckouts {
         ObservedCheckouts {
             canonical_root: PathBuf::from("/git"),
+            workspaces_root: Some(PathBuf::from("/ws")),
             legacy_roots: vec![PathBuf::from("/legacy")],
             canonical_root_volume: Some(1),
             checkouts,
@@ -374,11 +375,11 @@ mod tests {
         };
         let obs = snapshot(vec![
             observed_repo(
-                "/git/github/nhooey/alpha",
+                "/git/github.com/nhooey/alpha",
                 Some("git@github.com:nhooey/alpha.git"),
             ),
             observed_repo(
-                "/git/github/nhooey/beta",
+                "/git/github.com/nhooey/beta",
                 Some("https://github.com/nhooey/beta.git"),
             ),
             observed_repo("/legacy/stray", Some("git@github.com:someone/stray.git")),
@@ -396,13 +397,13 @@ mod tests {
     #[test]
     fn test_moved_from_match_classifies_misplaced_with_remote_update() {
         let mut renamed = entry("new-name");
-        renamed.moved_from = vec![RepoId::new("github", "nhooey", "old-name")];
+        renamed.moved_from = vec![RepoId::new("github.com", "nhooey", "old-name")];
         let catalog = Catalog {
             schema_version: 1,
             repositories: vec![renamed],
         };
         let obs = snapshot(vec![observed_repo(
-            "/git/github/nhooey/old-name",
+            "/git/github.com/nhooey/old-name",
             Some("git@github.com:nhooey/old-name.git"),
         )]);
         let res = diff(&catalog, &obs);
@@ -421,12 +422,12 @@ mod tests {
         };
         let obs = snapshot(vec![
             observed_repo(
-                "/git/github/nhooey/dup",
+                "/git/github.com/nhooey/dup",
                 Some("git@github.com:nhooey/dup.git"),
             ),
             observed_repo("/legacy/dup", Some("git@github.com:nhooey/dup.git")),
             observed_repo(
-                "/git/github/nhooey/ok",
+                "/git/github.com/nhooey/ok",
                 Some("git@github.com:nhooey/ok.git"),
             ),
         ]);
@@ -458,7 +459,7 @@ mod tests {
             repositories: vec![arch, opt],
         };
         let obs = snapshot(vec![observed_repo(
-            "/git/github/nhooey/retired",
+            "/git/github.com/nhooey/retired",
             Some("git@github.com:nhooey/retired.git"),
         )]);
         let res = diff(&catalog, &obs);

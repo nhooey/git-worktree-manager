@@ -179,3 +179,79 @@ fn test_binary_rejects_symlink_escape_and_dotdot_traversal() {
     let (code, stdout, stderr) = run_binary(DENY_MALFORMED);
     assert_eq!((code, stdout.as_str(), stderr.as_str()), (0, "", ""));
 }
+
+fn run_binary_with_args(args: &[&str], input: &str) -> (i32, String, String) {
+    let mut child = Command::new(BIN)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn binary");
+
+    child
+        .stdin
+        .as_mut()
+        .expect("piped stdin")
+        .write_all(input.as_bytes())
+        .expect("write stdin");
+
+    let output = child.wait_with_output().expect("wait for binary");
+    (
+        output.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn test_binary_allows_configured_workspaces_bidirectionally_and_rejects_escapes() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let repos_root = root.join("dev/repos");
+    let ws_root = root.join("dev/workspaces");
+    let repo = repos_root.join("git.example.com/acme/infra/app");
+    let ws = ws_root.join("git.example.com/acme/infra/app/feat-a");
+    let other_ws = ws_root.join("git.example.com/acme/infra/other/feat-a");
+    fs::create_dir_all(repo.join(".git")).expect("create repo .git");
+    fs::create_dir_all(&ws).expect("create workspace");
+    fs::write(ws.join(".git"), "gitdir: ../../.git/worktrees/feat-a\n").expect("ws .git");
+    fs::create_dir_all(&other_ws).expect("create other workspace");
+
+    let repos_str = repos_root.to_string_lossy().into_owned();
+    let ws_str = ws_root.to_string_lossy().into_owned();
+    let hook_args = [
+        "hook",
+        "pre-tool-use",
+        "--repos-root",
+        &repos_str,
+        "--workspaces-root",
+        &ws_str,
+    ];
+
+    // Allow file inside `<workspaces_root>/<fqdn>/<multi-seg-ns>/<repo>/<ws>/...`
+    let allow_payload = render_template(&repo, &ws.join("src/new_file.rs"));
+    let (code, stdout, stderr) = run_binary_with_args(&hook_args, &allow_payload);
+    assert_eq!((code, stderr.as_str()), (0, ""));
+    assert_eq!(stdout, ALLOW_JSON);
+
+    // Without configured roots, neutral fallback does NOT allow external workspace.
+    let (code, stdout, stderr) = run_binary(&allow_payload);
+    assert_eq!((code, stdout.as_str(), stderr.as_str()), (0, "", ""));
+
+    // Bidirectional: allow reading owning primary repo from inside linked workspace.
+    let allow_bidir = render_template(&ws, &repo.join("README.md"));
+    let (code, stdout, stderr) = run_binary_with_args(&hook_args, &allow_bidir);
+    assert_eq!((code, stderr.as_str()), (0, ""));
+    assert_eq!(stdout, ALLOW_JSON);
+
+    // Deny file inside another repo's workspace.
+    let deny_other = render_template(&repo, &other_ws.join("secret.txt"));
+    let (code, stdout, stderr) = run_binary_with_args(&hook_args, &deny_other);
+    assert_eq!((code, stdout.as_str(), stderr.as_str()), (0, "", ""));
+
+    // Deny `..` traversal escaping into another repo's workspace.
+    let deny_dotdot = render_template(&repo, &ws.join("../../other/feat-a/secret.txt"));
+    let (code, stdout, stderr) = run_binary_with_args(&hook_args, &deny_dotdot);
+    assert_eq!((code, stdout.as_str(), stderr.as_str()), (0, "", ""));
+}

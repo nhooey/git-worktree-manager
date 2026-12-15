@@ -258,7 +258,12 @@ fn is_op_satisfied(
                     return Ok(false);
                 };
                 let gitdir_path = PathBuf::from(gitdir.trim());
-                let resolved = system.real_path(&gitdir_path).unwrap_or(gitdir_path);
+                let gitdir_abs = if gitdir_path.is_absolute() {
+                    gitdir_path
+                } else {
+                    wt.join(gitdir_path)
+                };
+                let resolved = system.real_path(&gitdir_abs).unwrap_or(gitdir_abs);
                 if !resolved.starts_with(&expected_prefix) {
                     return Ok(false);
                 }
@@ -288,11 +293,12 @@ fn is_op_satisfied(
         OpKind::RegisterWorkspaceTrust {
             checkout_path,
             worktrees_path,
+            workspace_paths,
             ..
         } => {
+            let paths = trust_target_paths(checkout_path, worktrees_path, workspace_paths);
             let fs = ReadOnlyTrustFs::new(system);
-            trust_registry
-                .all_installed_trusted(&fs, &[checkout_path.clone(), worktrees_path.clone()])
+            trust_registry.all_installed_trusted(&fs, &paths)
         }
         OpKind::ArchiveCheckout {
             checkout_path,
@@ -399,6 +405,9 @@ fn execute_op(
             case_only_temp,
             ..
         } => {
+            if let Some(parent) = destination.parent() {
+                system.create_dir(parent)?;
+            }
             if let Some(temp) = case_only_temp {
                 system.rename(source, temp)?;
                 system.rename(temp, destination)?;
@@ -505,10 +514,12 @@ fn execute_op(
         OpKind::RegisterWorkspaceTrust {
             checkout_path,
             worktrees_path,
+            workspace_paths,
             ..
         } => {
+            let paths = trust_target_paths(checkout_path, worktrees_path, workspace_paths);
             let mut fs = SystemTrustFs::new(system);
-            trust_registry.reconcile(&mut fs, &[checkout_path.clone(), worktrees_path.clone()])
+            trust_registry.reconcile(&mut fs, &paths)
         }
         OpKind::ArchiveCheckout {
             checkout_path,
@@ -560,7 +571,7 @@ fn execute_op(
                     let name = link_path
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "code".to_owned());
+                        .unwrap_or_else(|| "views".to_owned());
                     let tmp_link = parent.join(format!(".{name}.swap-tmp.{}", system.pid()));
                     if system.metadata(&tmp_link)?.is_some() {
                         system.remove(&tmp_link, &parent)?;
@@ -573,6 +584,7 @@ fn execute_op(
                     system.symlink(target_path, link_path)?;
                 }
                 None => {
+                    system.create_dir(&parent)?;
                     system.symlink(target_path, link_path)?;
                 }
                 Some(_) => {
@@ -585,6 +597,20 @@ fn execute_op(
             Ok(vec![])
         }
     }
+}
+
+fn trust_target_paths(
+    checkout_path: &Path,
+    worktrees_path: &Path,
+    workspace_paths: &[PathBuf],
+) -> Vec<PathBuf> {
+    let mut paths = vec![checkout_path.to_path_buf(), worktrees_path.to_path_buf()];
+    for ws in workspace_paths {
+        if !paths.contains(ws) {
+            paths.push(ws.clone());
+        }
+    }
+    paths
 }
 
 fn free_quarantine_path(

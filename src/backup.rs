@@ -21,27 +21,34 @@ pub const ARCHIVE_PREFIX: &str = "refs/archive/";
 /// The time in an archive ref's name; a ref name can't hold a colon.
 const STAMP: &str = "%Y-%m-%dT%H%M%SZ";
 
-/// `(owner, repository)` for the backup: the last two parts of the path of
-/// `origin`'s URL, without `.git`. With no `origin`, or a URL without two
-/// usable parts, it is `("local", folder)`.
+/// `(namespace, repository)` for the backup: for remote URLs, all namespace
+/// segments before the final repository segment (preserving multi-segment
+/// GitLab/GHE groups such as `acme/infra`); for local
+/// `file://` or filesystem paths, the last two segments. With no `origin`, or a
+/// URL without usable parts, it is `("local", folder)`.
 pub fn name(origin_url: Option<&str>, folder: &str) -> (String, String) {
-    let path = origin_url
-        .and_then(|url| gix::url::parse(gix::bstr::BStr::new(url.trim())).ok())
-        .map(|url| url.path.to_string())
-        .unwrap_or_default();
-    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
-    let (owner, repository) = match parts.as_slice() {
-        [.., owner, repository] => (
-            *owner,
-            repository.strip_suffix(".git").unwrap_or(repository),
-        ),
-        _ => ("", ""),
+    let Some(parsed) =
+        origin_url.and_then(|url| gix::url::parse(gix::bstr::BStr::new(url.trim())).ok())
+    else {
+        return ("local".to_owned(), folder.to_owned());
     };
-    if [owner, repository]
+    let path = parsed.path.to_string();
+    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    if parts.len() < 2 {
+        return ("local".to_owned(), folder.to_owned());
+    }
+    let repo_raw = parts[parts.len() - 1];
+    let repository = repo_raw.strip_suffix(".git").unwrap_or(repo_raw);
+    let namespace_parts = if parsed.scheme == gix::url::Scheme::File && parsed.host().is_none() {
+        &parts[parts.len() - 2..parts.len() - 1]
+    } else {
+        &parts[..parts.len() - 1]
+    };
+    let valid_ns = namespace_parts
         .iter()
-        .all(|part| !["", ".", ".."].contains(part))
-    {
-        (owner.to_owned(), repository.to_owned())
+        .all(|part| !["", ".", ".."].contains(part));
+    if valid_ns && !["", ".", ".."].contains(&repository) {
+        (namespace_parts.join("/"), repository.to_owned())
     } else {
         ("local".to_owned(), folder.to_owned())
     }

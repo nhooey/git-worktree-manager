@@ -9,6 +9,7 @@ use serde::Serialize;
 
 use crate::cli::{DefaultBranchArg, Format, FormatArg, RepositoryArg};
 use crate::commands::{Status, print_json};
+use crate::config::{LayoutConfig, LayoutOverrides};
 use crate::model::ids::CommandName;
 use crate::model::report::SCHEMA;
 use crate::names::PROGRAM;
@@ -55,6 +56,12 @@ pub struct Args {
     /// Whether to warn and exit 0 (remind) or refuse and exit 1 (block)
     #[arg(long, value_enum, value_name = "mode", default_value_t)]
     pub mode: Mode,
+    /// Canonical repositories root (overrides GIT_WORKTREE_MANAGER_REPOS_ROOT / config.toml)
+    #[arg(long = "repos-root", alias = "root", value_name = "dir")]
+    pub repos_root: Option<PathBuf>,
+    /// Linked workspaces root (overrides GIT_WORKTREE_MANAGER_WORKSPACES_ROOT / config.toml)
+    #[arg(long = "workspaces-root", value_name = "dir")]
+    pub workspaces_root: Option<PathBuf>,
     #[command(flatten)]
     pub repository: RepositoryArg,
     #[command(flatten)]
@@ -87,8 +94,20 @@ pub struct Report {
     pub message: Option<String>,
 }
 
-/// Whether `path` sits under a `*.worktrees` directory.
+/// Whether `path` sits under a sibling `*.worktrees` directory.
 pub fn is_in_worktrees_dir(path: &Path) -> bool {
+    is_in_worktrees_dir_with_root(path, None)
+}
+
+/// Whether `path` sits under a configured `workspaces_root` or under a sibling
+/// `*.worktrees` directory.
+pub fn is_in_worktrees_dir_with_root(path: &Path, workspaces_root: Option<&Path>) -> bool {
+    if let Some(root) = workspaces_root
+        && path != root
+        && path.starts_with(root)
+    {
+        return true;
+    }
     path.ancestors().skip(1).any(|ancestor| {
         ancestor
             .file_name()
@@ -109,7 +128,20 @@ fn is_on_default_branch(branch: Option<&str>, default_branch: Option<&str>) -> b
 
 /// Pure decision over `facts` and `mode`.
 pub fn evaluate(facts: &GuardFacts, mode: Mode) -> Report {
-    let in_worktrees_dir = facts.worktree.as_deref().is_some_and(is_in_worktrees_dir);
+    evaluate_with_roots(facts, mode, None, None)
+}
+
+/// Pure decision over `facts`, `mode`, and optional `repos_root` / `workspaces_root`.
+pub fn evaluate_with_roots(
+    facts: &GuardFacts,
+    mode: Mode,
+    repos_root: Option<&Path>,
+    workspaces_root: Option<&Path>,
+) -> Report {
+    let in_worktrees_dir = facts
+        .worktree
+        .as_deref()
+        .is_some_and(|wt| is_in_worktrees_dir_with_root(wt, workspaces_root));
     let mut reasons = Vec::new();
     if facts.worktree_kind == WorktreeKind::Main {
         if facts.dirty {
@@ -135,6 +167,13 @@ pub fn evaluate(facts: &GuardFacts, mode: Mode) -> Report {
             .map(str::to_owned)
     });
     let suggested_worktree = triggered.then(|| {
+        if let (Some(wt), Some(repos), Some(workspaces)) =
+            (facts.worktree.as_deref(), repos_root, workspaces_root)
+            && let Ok(rel) = wt.strip_prefix(repos)
+            && !rel.as_os_str().is_empty()
+        {
+            return format!("{}/<workspace>", workspaces.join(rel).display());
+        }
         let repo = facts
             .repository_name
             .as_deref()
@@ -219,7 +258,24 @@ pub fn run(args: &Args, system: &mut impl System) -> Result<Status, Failure> {
         None => system.current_dir()?,
     };
     let facts = read::guard_facts(system, &path, args.default_branch.default_branch.as_deref())?;
-    let report = evaluate(&facts, args.mode);
+    let layout = LayoutConfig::load(
+        system,
+        &LayoutOverrides {
+            repos_root: args.repos_root.as_deref(),
+            workspaces_root: args.workspaces_root.as_deref(),
+            ..LayoutOverrides::default()
+        },
+    )?;
+    let repos_root = layout.repos_root.map(|p| system.real_path(&p).unwrap_or(p));
+    let workspaces_root = layout
+        .workspaces_root
+        .map(|p| system.real_path(&p).unwrap_or(p));
+    let report = evaluate_with_roots(
+        &facts,
+        args.mode,
+        repos_root.as_deref(),
+        workspaces_root.as_deref(),
+    );
     match args.format.format {
         Format::Json => print_json(system, &report)?,
         Format::Text => {

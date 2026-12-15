@@ -1,15 +1,15 @@
 //! Read-only filesystem and git checkout observer.
 //!
 //! Walks the configured canonical checkout root and optional legacy migration
-//! roots without descending into `.git/` or treating sibling
-//! `<repo>.worktrees/` containers as standalone repositories.
+//! roots without descending into `.git/`, legacy sibling `<repo>.worktrees/`
+//! containers, or the configured `--workspaces-root` directory.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::catalog::{ParsedRemote, parse_remote_url};
+use super::catalog::{ParsedRemote, parse_remote_url_with_aliases};
 use crate::system::{Failure, FileId, FileKind, System, args as git_args};
 
 /// Active git lock or in-progress operation marker files that forbid moving a
@@ -59,6 +59,8 @@ impl ObservedCheckout {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObservedCheckouts {
     pub canonical_root: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspaces_root: Option<PathBuf>,
     pub legacy_roots: Vec<PathBuf>,
     pub canonical_root_volume: Option<u64>,
     pub checkouts: Vec<ObservedCheckout>,
@@ -68,9 +70,31 @@ pub struct ObservedCheckouts {
 pub fn observe_checkouts(
     system: &impl System,
     canonical_root: &Path,
+    workspaces_root: Option<&Path>,
     legacy_roots: &[PathBuf],
 ) -> Result<ObservedCheckouts, Failure> {
+    observe_checkouts_with_aliases(
+        system,
+        canonical_root,
+        workspaces_root,
+        legacy_roots,
+        &BTreeMap::new(),
+    )
+}
+
+/// Observes checkouts with custom SSH host alias mappings (`alias -> canonical_fqdn`).
+pub fn observe_checkouts_with_aliases(
+    system: &impl System,
+    canonical_root: &Path,
+    workspaces_root: Option<&Path>,
+    legacy_roots: &[PathBuf],
+    ssh_aliases: &BTreeMap<String, String>,
+) -> Result<ObservedCheckouts, Failure> {
     let canonical_root_volume = existing_volume(system, canonical_root);
+    let workspaces_root_id = match workspaces_root {
+        Some(ws) => system.file_id(ws)?,
+        None => None,
+    };
     let mut seen_ids = BTreeSet::<FileId>::new();
     let mut seen_paths = BTreeSet::<PathBuf>::new();
     let mut checkouts = Vec::new();
@@ -79,7 +103,10 @@ pub fn observe_checkouts(
         walk_root(
             system,
             canonical_root,
+            workspaces_root,
+            workspaces_root_id,
             true,
+            ssh_aliases,
             &mut seen_ids,
             &mut seen_paths,
             &mut checkouts,
@@ -91,7 +118,10 @@ pub fn observe_checkouts(
             walk_root(
                 system,
                 legacy_root,
+                workspaces_root,
+                workspaces_root_id,
                 false,
+                ssh_aliases,
                 &mut seen_ids,
                 &mut seen_paths,
                 &mut checkouts,
@@ -102,6 +132,7 @@ pub fn observe_checkouts(
     checkouts.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(ObservedCheckouts {
         canonical_root: canonical_root.to_path_buf(),
+        workspaces_root: workspaces_root.map(Path::to_path_buf),
         legacy_roots: legacy_roots.to_vec(),
         canonical_root_volume,
         checkouts,
@@ -126,15 +157,23 @@ fn existing_volume(system: &impl System, path: &Path) -> Option<u64> {
     None
 }
 
-/// Recursively walks `dir` to discover standalone git repositories.
+/// Recursively walks `dir` to discover standalone VCS repositories by `.git`
+/// or `.jj` markers rather than fixed path depth.
+#[allow(clippy::too_many_arguments)]
 fn walk_root(
     system: &impl System,
     dir: &Path,
+    workspaces_root: Option<&Path>,
+    workspaces_root_id: Option<FileId>,
     in_canonical_root: bool,
+    ssh_aliases: &BTreeMap<String, String>,
     seen_ids: &mut BTreeSet<FileId>,
     seen_paths: &mut BTreeSet<PathBuf>,
     out: &mut Vec<ObservedCheckout>,
 ) -> Result<(), Failure> {
+    if is_inside_workspaces_root(system, dir, workspaces_root, workspaces_root_id)? {
+        return Ok(());
+    }
     let entries = system.list_dir(dir)?;
     for name in entries {
         let name_str = name.to_string_lossy();
@@ -142,6 +181,9 @@ fn walk_root(
             continue;
         }
         let child = dir.join(&name);
+        if is_inside_workspaces_root(system, &child, workspaces_root, workspaces_root_id)? {
+            continue;
+        }
         let Some(meta) = system.metadata(&child)? else {
             continue;
         };
@@ -151,6 +193,7 @@ fn walk_root(
         }
 
         let dot_git = child.join(".git");
+        let dot_jj = child.join(".jj");
         match system.metadata(&dot_git)? {
             Some(git_meta) if git_meta.kind == FileKind::Dir => {
                 if record_seen(system, &child, seen_ids, seen_paths)? {
@@ -159,6 +202,7 @@ fn walk_root(
                         &child,
                         &dot_git,
                         in_canonical_root,
+                        ssh_aliases,
                     )?);
                 }
             }
@@ -175,19 +219,64 @@ fn walk_root(
                         &child,
                         &git_dir,
                         in_canonical_root,
+                        ssh_aliases,
+                    )?);
+                }
+            }
+            _ if matches!(system.metadata(&dot_jj)?, Some(jj_meta) if jj_meta.kind == FileKind::Dir) =>
+            {
+                // Pure Jujutsu repository (no `.git`): treat `.jj` as a repo boundary.
+                if record_seen(system, &child, seen_ids, seen_paths)? {
+                    out.push(inspect_checkout(
+                        system,
+                        &child,
+                        &dot_jj,
+                        in_canonical_root,
+                        ssh_aliases,
                     )?);
                 }
             }
             _ => {
-                walk_root(system, &child, in_canonical_root, seen_ids, seen_paths, out)?;
+                walk_root(
+                    system,
+                    &child,
+                    workspaces_root,
+                    workspaces_root_id,
+                    in_canonical_root,
+                    ssh_aliases,
+                    seen_ids,
+                    seen_paths,
+                    out,
+                )?;
             }
         }
     }
     Ok(())
 }
 
+fn is_inside_workspaces_root(
+    system: &impl System,
+    candidate: &Path,
+    workspaces_root: Option<&Path>,
+    workspaces_root_id: Option<FileId>,
+) -> Result<bool, Failure> {
+    let Some(ws_root) = workspaces_root else {
+        return Ok(false);
+    };
+    if candidate.starts_with(ws_root) {
+        return Ok(true);
+    }
+    if let Some(ws_id) = workspaces_root_id
+        && system.file_id(candidate)? == Some(ws_id)
+    {
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 fn should_skip_dir_name(name: &str) -> bool {
     name == ".git"
+        || name == ".jj"
         || name.ends_with(".worktrees")
         || name == "node_modules"
         || name == "target"
@@ -245,13 +334,16 @@ fn inspect_checkout(
     path: &Path,
     git_dir: &Path,
     in_canonical_root: bool,
+    ssh_aliases: &BTreeMap<String, String>,
 ) -> Result<ObservedCheckout, Failure> {
     let origin_url = git_stdout_opt(
         system,
         path,
         &["config", "--local", "--get", "remote.origin.url"],
     )?;
-    let parsed_origin = origin_url.as_deref().and_then(parse_remote_url);
+    let parsed_origin = origin_url
+        .as_deref()
+        .and_then(|url| parse_remote_url_with_aliases(url, ssh_aliases));
     let head_commit = git_stdout_opt(system, path, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
     let head_branch = git_stdout_opt(
         system,

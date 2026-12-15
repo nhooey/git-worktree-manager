@@ -1,8 +1,10 @@
 //! Antigravity `PreToolUse` hook: allow file tools targeting the active
-//! workspace's sibling `<repo>.worktrees/` directory.
+//! workspace's linked worktree directory — bidirectionally between configured
+//! `repos_root` and `workspaces_root` when set, and neutrally for sibling
+//! `<repo>.worktrees/` directories otherwise.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -112,14 +114,89 @@ fn is_worktrees_dir(path: &Path) -> bool {
         .is_some_and(|name| name.len() > WORKTREES_SUFFIX.len() && name.ends_with(WORKTREES_SUFFIX))
 }
 
+fn has_vcs_marker(system: &impl System, dir: &Path) -> bool {
+    system.metadata(&dir.join(".git")).ok().flatten().is_some()
+        || system.metadata(&dir.join(".jj")).ok().flatten().is_some()
+}
+
+/// Finds the nearest ancestor of `path` (strictly inside `root`) that contains
+/// a `.git` or `.jj` marker.
+fn find_vcs_root_inside(system: &impl System, path: &Path, root: &Path) -> Option<PathBuf> {
+    for ancestor in path.ancestors() {
+        if ancestor == root || !ancestor.starts_with(root) {
+            break;
+        }
+        if has_vcs_marker(system, ancestor) {
+            return Some(ancestor.to_path_buf());
+        }
+    }
+    None
+}
+
+/// Pure fallback for deriving unified allowed roots when `.git`/`.jj` markers
+/// are not present on disk (e.g. unit tests with `Fake`). Supports multi-segment
+/// namespaces and bidirectional access (`repos` <-> `workspaces`).
+fn unified_roots_pure(workspace: &Path, repos_root: &Path, workspaces_root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(rel) = workspace.strip_prefix(repos_root) {
+        let count = rel
+            .components()
+            .filter(|c| matches!(c, Component::Normal(_)))
+            .count();
+        if count >= 3 {
+            out.push(workspaces_root.join(rel));
+        }
+    } else if let Ok(rel) = workspace.strip_prefix(workspaces_root) {
+        let comps: Vec<Component<'_>> = rel
+            .components()
+            .filter(|c| matches!(c, Component::Normal(_)))
+            .collect();
+        // Need at least `<fqdn>/<namespace>/<repo>/<ws>` (4 segments).
+        if comps.len() >= 4 {
+            let repo_rel: PathBuf = comps[..comps.len() - 1].iter().collect();
+            out.push(workspaces_root.join(&repo_rel));
+            out.push(repos_root.join(&repo_rel));
+        }
+    }
+    out
+}
+
+/// Derives allowed roots for `workspace` using `.git`/`.jj` boundary discovery
+/// under `(repos_root, workspaces_root)`, falling back to path-component
+/// matching when VCS markers are absent.
+fn unified_roots_with_system(
+    system: &impl System,
+    workspace: &Path,
+    repos_root: &Path,
+    workspaces_root: &Path,
+) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if workspace.starts_with(repos_root) {
+        if let Some(repo_root) = find_vcs_root_inside(system, workspace, repos_root)
+            && let Ok(rel) = repo_root.strip_prefix(repos_root)
+            && !rel.as_os_str().is_empty()
+        {
+            out.push(workspaces_root.join(rel));
+            return out;
+        }
+    } else if workspace.starts_with(workspaces_root)
+        && let Some(ws_dir) = find_vcs_root_inside(system, workspace, workspaces_root)
+        && let Some(ws_container) = ws_dir.parent()
+        && ws_container != workspaces_root
+        && ws_container.starts_with(workspaces_root)
+        && let Ok(repo_rel) = ws_container.strip_prefix(workspaces_root)
+        && !repo_rel.as_os_str().is_empty()
+    {
+        out.push(ws_container.to_path_buf());
+        out.push(repos_root.join(repo_rel));
+        return out;
+    }
+    unified_roots_pure(workspace, repos_root, workspaces_root)
+}
+
 /// Derive the allowed `<parent>/<repo>.worktrees` root directories for a
-/// resolved workspace path.
-///
-/// For a normal checkout `<parent>/<repo>`, this yields
-/// `<parent>/<repo>.worktrees`. If `workspace` is itself inside a
-/// `<parent>/<repo>.worktrees/<branch>` directory (or deeper), this also yields
-/// the owning `<parent>/<repo>.worktrees` directory so sibling worktrees are
-/// allowed.
+/// resolved workspace path (neutral fallback when `repos_root` /
+/// `workspaces_root` are not configured, and kept during transition).
 pub fn worktrees_roots(workspace: &Path) -> Vec<PathBuf> {
     let mut roots = Vec::new();
 
@@ -146,6 +223,29 @@ pub fn worktrees_roots(workspace: &Path) -> Vec<PathBuf> {
     roots
 }
 
+/// Derive the allowed roots for `workspace` given optional configured
+/// `(repos_root, workspaces_root)` (pure path-based helper).
+pub fn worktrees_roots_with_config(
+    workspace: &Path,
+    repos_root: Option<&Path>,
+    workspaces_root: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let (Some(rr), Some(rw)) = (repos_root, workspaces_root) {
+        for root in unified_roots_pure(workspace, rr, rw) {
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+    }
+    for root in worktrees_roots(workspace) {
+        if !roots.contains(&root) {
+            roots.push(root);
+        }
+    }
+    roots
+}
+
 /// Whether `resolved_target` is strictly inside `resolved_root`, component by
 /// component.
 pub fn is_target_inside_root(resolved_target: &Path, resolved_root: &Path) -> bool {
@@ -157,6 +257,17 @@ pub fn is_target_inside_root(resolved_target: &Path, resolved_root: &Path) -> bo
 /// Fails open (`Decision::PassThrough`) on malformed input, unsupported tools,
 /// missing paths, or any path resolution failure.
 pub fn evaluate(input: &[u8], system: &impl System) -> Decision {
+    evaluate_with_roots(input, system, None, None)
+}
+
+/// Evaluate a `PreToolUse` stdin payload with optional explicit `--repos-root`
+/// and `--workspaces-root` overrides.
+pub fn evaluate_with_roots(
+    input: &[u8],
+    system: &impl System,
+    explicit_repos_root: Option<&Path>,
+    explicit_workspaces_root: Option<&Path>,
+) -> Decision {
     let Some(request) = parse_request(input) else {
         return Decision::PassThrough;
     };
@@ -174,11 +285,29 @@ pub fn evaluate(input: &[u8], system: &impl System) -> Decision {
         return Decision::PassThrough;
     };
 
+    let explicit_pair = match (explicit_repos_root, explicit_workspaces_root) {
+        (Some(r), Some(w)) => {
+            let rr = system.real_path(r).unwrap_or_else(|_| r.to_path_buf());
+            let rw = system.real_path(w).unwrap_or_else(|_| w.to_path_buf());
+            Some((rr, rw))
+        }
+        _ => None,
+    };
+
     for workspace in &request.workspaces {
         let Ok(resolved_ws) = system.real_path(workspace) else {
             continue;
         };
+        let mut candidate_roots = Vec::new();
+        if let Some((rr, rw)) = &explicit_pair {
+            candidate_roots.extend(unified_roots_with_system(system, &resolved_ws, rr, rw));
+        }
         for root in worktrees_roots(&resolved_ws) {
+            if !candidate_roots.contains(&root) {
+                candidate_roots.push(root);
+            }
+        }
+        for root in candidate_roots {
             let Ok(resolved_root) = system.real_path(&root) else {
                 continue;
             };
@@ -286,5 +415,124 @@ mod tests {
 
         let payload = r#"{"workspacePaths":["/workspace/repo"],"cwd":"/workspace/repo","toolCall":{"name":"write_file","args":{"Path":"/workspace/repo.worktrees/feat-a/.agents/../../../other-repo/secret.txt"}}}"#;
         assert_eq!(evaluate(payload.as_bytes(), &fake), Decision::PassThrough);
+    }
+
+    #[test]
+    fn test_worktrees_roots_with_configured_roots() {
+        let repos_root = Path::new("/Users/foo/dev/repos");
+        let ws_root = Path::new("/Users/foo/dev/workspaces");
+
+        let roots = worktrees_roots_with_config(
+            Path::new("/Users/foo/dev/repos/github.com/acme/app"),
+            Some(repos_root),
+            Some(ws_root),
+        );
+        assert!(roots.contains(&PathBuf::from(
+            "/Users/foo/dev/workspaces/github.com/acme/app"
+        )));
+        // Legacy sibling `.worktrees` remains supported during transition.
+        assert!(roots.contains(&PathBuf::from(
+            "/Users/foo/dev/repos/github.com/acme/app.worktrees"
+        )));
+
+        // Multi-segment subgroup namespace works without fixed depth.
+        let subgroup_roots = worktrees_roots_with_config(
+            Path::new("/Users/foo/dev/repos/git.example.com/acme/infra/service"),
+            Some(repos_root),
+            Some(ws_root),
+        );
+        assert!(subgroup_roots.contains(&PathBuf::from(
+            "/Users/foo/dev/workspaces/git.example.com/acme/infra/service"
+        )));
+
+        // Running inside a linked workspace allows sibling workspaces AND the
+        // owning primary repo (bidirectional).
+        let ws_roots = worktrees_roots_with_config(
+            Path::new("/Users/foo/dev/workspaces/github.com/acme/app/feat-a"),
+            Some(repos_root),
+            Some(ws_root),
+        );
+        assert!(ws_roots.contains(&PathBuf::from(
+            "/Users/foo/dev/workspaces/github.com/acme/app"
+        )));
+        assert!(ws_roots.contains(&PathBuf::from("/Users/foo/dev/repos/github.com/acme/app")));
+
+        // Namespace-level path (missing repo segment) must NOT unlock all repos.
+        let shallow = worktrees_roots_with_config(
+            Path::new("/Users/foo/dev/repos/github.com/acme"),
+            Some(repos_root),
+            Some(ws_root),
+        );
+        assert!(!shallow.contains(&PathBuf::from("/Users/foo/dev/workspaces/github.com/acme")));
+
+        // Unconfigured: neutral fallback does NOT assume any hardcoded directory layout.
+        let neutral = worktrees_roots(Path::new("/Users/foo/dev/repos/github.com/acme/app"));
+        assert!(!neutral.contains(&PathBuf::from(
+            "/Users/foo/dev/workspaces/github.com/acme/app"
+        )));
+    }
+
+    #[test]
+    fn test_evaluate_configured_workspaces_allow_and_deny() {
+        let fake =
+            crate::system::Fake::new("2026-12-15T12:00:00Z".parse().expect("valid timestamp"));
+        let repos_root = Path::new("/home/u/dev/repos");
+        let ws_root = Path::new("/home/u/dev/workspaces");
+
+        let allow_cases = [
+            (
+                "file inside configured workspace from primary repo",
+                r#"{"workspacePaths":["/home/u/dev/repos/github.com/acme/app"],"cwd":"/home/u/dev/repos/github.com/acme/app","toolCall":{"name":"edit_file","args":{"Path":"/home/u/dev/workspaces/github.com/acme/app/feat-a/src/lib.rs"}}}"#,
+            ),
+            (
+                "new file inside configured workspace from sibling workspace",
+                r#"{"workspacePaths":["/home/u/dev/workspaces/github.com/acme/app/feat-a"],"cwd":"/home/u/dev/workspaces/github.com/acme/app/feat-a","toolCall":{"name":"write_file","args":{"Path":"/home/u/dev/workspaces/github.com/acme/app/feat-b/new.rs"}}}"#,
+            ),
+            (
+                "bidirectional: owning primary repo file from linked workspace",
+                r#"{"workspacePaths":["/home/u/dev/workspaces/github.com/acme/app/feat-a"],"cwd":"/home/u/dev/workspaces/github.com/acme/app/feat-a","toolCall":{"name":"read_file","args":{"Path":"/home/u/dev/repos/github.com/acme/app/README.md"}}}"#,
+            ),
+            (
+                "multi-segment subgroup workspace from primary repo",
+                r#"{"workspacePaths":["/home/u/dev/repos/git.example.com/acme/infra/service"],"cwd":"/home/u/dev/repos/git.example.com/acme/infra/service","toolCall":{"name":"edit_file","args":{"Path":"/home/u/dev/workspaces/git.example.com/acme/infra/service/feat-a/main.tf"}}}"#,
+            ),
+            (
+                "legacy sibling worktree still allowed during transition",
+                r#"{"workspacePaths":["/home/u/dev/repos/github.com/acme/app"],"cwd":"/home/u/dev/repos/github.com/acme/app","toolCall":{"name":"read_file","args":{"path":"/home/u/dev/repos/github.com/acme/app.worktrees/old-wt/README.md"}}}"#,
+            ),
+        ];
+        for (label, payload) in allow_cases {
+            assert_eq!(
+                evaluate_with_roots(payload.as_bytes(), &fake, Some(repos_root), Some(ws_root)),
+                Decision::Allow,
+                "{label}"
+            );
+        }
+
+        let deny_cases = [
+            (
+                "other repo workspace",
+                r#"{"workspacePaths":["/home/u/dev/repos/github.com/acme/app"],"cwd":"/home/u/dev/repos/github.com/acme/app","toolCall":{"name":"edit_file","args":{"Path":"/home/u/dev/workspaces/github.com/acme/other/feat-a/src/lib.rs"}}}"#,
+            ),
+            (
+                "prefix collision on repo name",
+                r#"{"workspacePaths":["/home/u/dev/repos/github.com/acme/app"],"cwd":"/home/u/dev/repos/github.com/acme/app","toolCall":{"name":"edit_file","args":{"Path":"/home/u/dev/workspaces/github.com/acme/app-evil/feat-a/src/lib.rs"}}}"#,
+            ),
+            (
+                "workspaces container dir itself",
+                r#"{"workspacePaths":["/home/u/dev/repos/github.com/acme/app"],"cwd":"/home/u/dev/repos/github.com/acme/app","toolCall":{"name":"write_file","args":{"Path":"/home/u/dev/workspaces/github.com/acme/app"}}}"#,
+            ),
+            (
+                "dotdot escape to another repo workspace",
+                r#"{"workspacePaths":["/home/u/dev/repos/github.com/acme/app"],"cwd":"/home/u/dev/repos/github.com/acme/app","toolCall":{"name":"write_file","args":{"Path":"/home/u/dev/workspaces/github.com/acme/app/feat-a/../../other/secret.txt"}}}"#,
+            ),
+        ];
+        for (label, payload) in deny_cases {
+            assert_eq!(
+                evaluate_with_roots(payload.as_bytes(), &fake, Some(repos_root), Some(ws_root)),
+                Decision::PassThrough,
+                "{label}"
+            );
+        }
     }
 }
