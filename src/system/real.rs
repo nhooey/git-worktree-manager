@@ -453,6 +453,16 @@ impl System for Real {
             .map_err(|error| step_failed(&error, to))
     }
 
+    fn rename(&mut self, from: &Path, to: &Path) -> Result<(), Failure> {
+        make_parent(to)?;
+        fs::rename(from, to).map_err(|error| step_failed(&error, to))
+    }
+
+    fn symlink(&mut self, target: &Path, link: &Path) -> Result<(), Failure> {
+        make_parent(link)?;
+        std::os::unix::fs::symlink(target, link).map_err(|error| step_failed(&error, link))
+    }
+
     fn append(&mut self, path: &Path, line: &[u8]) -> Result<(), Failure> {
         make_parent(path)?;
         let written = fs::OpenOptions::new()

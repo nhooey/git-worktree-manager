@@ -344,6 +344,12 @@ impl System for Broken {
     fn copy_new(&mut self, from: &Path, to: &Path) -> Result<(), Failure> {
         self.fake.copy_new(from, to)
     }
+    fn rename(&mut self, from: &Path, to: &Path) -> Result<(), Failure> {
+        self.fake.rename(from, to)
+    }
+    fn symlink(&mut self, target: &Path, link: &Path) -> Result<(), Failure> {
+        self.fake.symlink(target, link)
+    }
     fn append(&mut self, path: &Path, line: &[u8]) -> Result<(), Failure> {
         Self::fails(self.append, "the log")?;
         self.fake.append(path, line)

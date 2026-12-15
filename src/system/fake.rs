@@ -60,6 +60,14 @@ pub enum Act {
         from: PathBuf,
         to: PathBuf,
     },
+    Rename {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    Symlink {
+        target: PathBuf,
+        link: PathBuf,
+    },
     Append {
         path: PathBuf,
         line: Vec<u8>,
@@ -514,6 +522,51 @@ impl System for Fake {
             ))),
             (_, Some(_)) => Err(Failure::step_failed(format!("{}: exists", to.display()))),
         }
+    }
+
+    fn rename(&mut self, from: &Path, to: &Path) -> Result<(), Failure> {
+        let (from, to) = (self.absolute(from), self.absolute(to));
+        self.record(Act::Rename {
+            from: from.clone(),
+            to: to.clone(),
+        });
+        let moved: Vec<(PathBuf, FakeFile)> = self
+            .files
+            .iter()
+            .filter(|(key, _)| key.starts_with(&from))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        if moved.is_empty() {
+            return Err(Failure::step_failed(format!(
+                "{}: no such file or directory",
+                from.display()
+            )));
+        }
+        self.files.retain(|key, _| !key.starts_with(&from));
+        for (old_key, value) in moved {
+            let new_key = match old_key.strip_prefix(&from) {
+                Ok(rel) if rel.as_os_str().is_empty() => to.clone(),
+                Ok(rel) => to.join(rel),
+                Err(_) => to.clone(),
+            };
+            self.files.insert(new_key, value);
+        }
+        Ok(())
+    }
+
+    fn symlink(&mut self, target: &Path, link: &Path) -> Result<(), Failure> {
+        let link = self.absolute(link);
+        self.record(Act::Symlink {
+            target: target.to_path_buf(),
+            link: link.clone(),
+        });
+        self.files.insert(
+            link,
+            FakeFile::Link {
+                target: target.to_path_buf(),
+            },
+        );
+        Ok(())
     }
 
     fn append(&mut self, path: &Path, line: &[u8]) -> Result<(), Failure> {
