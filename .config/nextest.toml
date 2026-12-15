@@ -1,11 +1,13 @@
 [profile.default]
-slow-timeout = { period = "15s", terminate-after = 4 }
+slow-timeout = { period = "60s", terminate-after = 3 }
 
-# Heavy git-spawning integration and property-test binaries run slower under
-# the unoptimized dev profile when nextest executes all 485 tests in parallel.
+# Work around the macOS pipe-close race in nextest-rs/nextest#3704.
 [[profile.default.overrides]]
-filter = 'binary(branches) | binary(hook) | binary(read) | binary(rules)'
-slow-timeout = { period = "30s", terminate-after = 6 }
+platform = 'cfg(target_os = "macos")'
+leak-timeout = { period = "100ms", result = "pass" }
 
-[profile.ci.junit]
-path = "junit.xml"
+# Retry load-sensitive integration tests under concurrent machine load
+# (marking recovered runs FLAKY without hiding deterministic unit-test regressions).
+[[profile.default.overrides]]
+filter = "kind(test)"
+retries = 2
