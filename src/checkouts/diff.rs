@@ -60,6 +60,8 @@ pub struct CheckoutDelta {
     pub observed_origin_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_branch: Option<String>,
+    #[serde(default)]
+    pub fork: bool,
     pub needs_remote_update: bool,
     pub case_only_rename: bool,
 }
@@ -222,6 +224,7 @@ pub fn diff(desired: &Catalog, observed: &ObservedCheckouts) -> DiffResult {
                     desired_clone_url: Some(entry.clone_url.clone()),
                     observed_origin_url: checkout.origin_url.clone(),
                     default_branch: Some(entry.default_branch.clone()),
+                    fork: entry.fork,
                     needs_remote_update,
                     case_only_rename,
                 });
@@ -241,6 +244,7 @@ pub fn diff(desired: &Catalog, observed: &ObservedCheckouts) -> DiffResult {
                     desired_clone_url: Some(entry.clone_url.clone()),
                     observed_origin_url: None,
                     default_branch: Some(entry.default_branch.clone()),
+                    fork: entry.fork,
                     needs_remote_update: false,
                     case_only_rename: false,
                 });
@@ -261,6 +265,7 @@ pub fn diff(desired: &Catalog, observed: &ObservedCheckouts) -> DiffResult {
             desired_clone_url: None,
             observed_origin_url: checkout.origin_url.clone(),
             default_branch: None,
+            fork: false,
             needs_remote_update: false,
             case_only_rename: false,
         });
