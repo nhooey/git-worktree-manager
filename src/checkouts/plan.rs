@@ -510,7 +510,6 @@ pub fn plan(
                     continue;
                 };
                 let clone_op_id = format!("clone:{id}");
-                let worktrees_path = workspaces_path_for(&id, &dest, observed, options);
                 ops.push(PlannedOp {
                     id: clone_op_id.clone(),
                     depends_on: vec![],
@@ -524,21 +523,24 @@ pub fn plan(
                     preconditions: vec![Condition::PathAbsent { path: dest.clone() }],
                     postconditions: vec![Condition::PathExists { path: dest.clone() }],
                 });
-                ops.push(PlannedOp {
-                    id: format!("trust:{id}"),
-                    depends_on: vec![clone_op_id],
-                    repo_id: Some(id.clone()),
-                    kind: OpKind::RegisterWorkspaceTrust {
-                        id,
-                        checkout_path: dest.clone(),
-                        worktrees_path: worktrees_path.clone(),
-                        workspace_paths: vec![],
-                    },
-                    preconditions: vec![Condition::PathExists { path: dest.clone() }],
-                    postconditions: vec![Condition::WorkspaceTrusted {
-                        paths: vec![dest, worktrees_path],
-                    }],
-                });
+                if !delta.fork {
+                    let worktrees_path = workspaces_path_for(&id, &dest, observed, options);
+                    ops.push(PlannedOp {
+                        id: format!("trust:{id}"),
+                        depends_on: vec![clone_op_id],
+                        repo_id: Some(id.clone()),
+                        kind: OpKind::RegisterWorkspaceTrust {
+                            id,
+                            checkout_path: dest.clone(),
+                            worktrees_path: worktrees_path.clone(),
+                            workspace_paths: vec![],
+                        },
+                        preconditions: vec![Condition::PathExists { path: dest.clone() }],
+                        postconditions: vec![Condition::WorkspaceTrusted {
+                            paths: vec![dest, worktrees_path],
+                        }],
+                    });
+                }
             }
             DeltaKind::Misplaced => {
                 let (Some(id), Some(source), Some(dest)) = (
@@ -676,7 +678,7 @@ pub fn plan(
                                 id: id.clone(),
                                 checkout_path: dest.clone(),
                                 entries: quarantine_entries,
-                                has_envrc: checkout.has_envrc,
+                                has_envrc: checkout.has_envrc && !delta.fork,
                             },
                             preconditions: vec![Condition::PathExists { path: dest.clone() }],
                             postconditions: vec![Condition::LocalStateQuarantined {
@@ -728,23 +730,25 @@ pub fn plan(
                     });
                 }
 
-                let mut trusted_paths = vec![dest.clone(), dst_wt.clone()];
-                trusted_paths.extend(relocated_worktrees.iter().cloned());
-                ops.push(PlannedOp {
-                    id: format!("trust:{id}"),
-                    depends_on: trust_deps,
-                    repo_id: Some(id.clone()),
-                    kind: OpKind::RegisterWorkspaceTrust {
-                        id: id.clone(),
-                        checkout_path: dest.clone(),
-                        worktrees_path: dst_wt,
-                        workspace_paths: relocated_worktrees,
-                    },
-                    preconditions: vec![Condition::PathExists { path: dest.clone() }],
-                    postconditions: vec![Condition::WorkspaceTrusted {
-                        paths: trusted_paths,
-                    }],
-                });
+                if !delta.fork {
+                    let mut trusted_paths = vec![dest.clone(), dst_wt.clone()];
+                    trusted_paths.extend(relocated_worktrees.iter().cloned());
+                    ops.push(PlannedOp {
+                        id: format!("trust:{id}"),
+                        depends_on: trust_deps,
+                        repo_id: Some(id.clone()),
+                        kind: OpKind::RegisterWorkspaceTrust {
+                            id: id.clone(),
+                            checkout_path: dest.clone(),
+                            worktrees_path: dst_wt,
+                            workspace_paths: relocated_worktrees,
+                        },
+                        preconditions: vec![Condition::PathExists { path: dest.clone() }],
+                        postconditions: vec![Condition::WorkspaceTrusted {
+                            paths: trusted_paths,
+                        }],
+                    });
+                }
 
                 if let Some(checkout) = obs {
                     final_checkout_info.push((Some(id), dest, Some(move_op_id), checkout));

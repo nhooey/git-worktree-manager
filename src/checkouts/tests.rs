@@ -785,3 +785,111 @@ fn test_planner_relocates_all_four_worktree_layouts_and_local_promotion_and_case
     )));
     assert_eq!(only_missing_plan.operations.len(), 2);
 }
+
+#[test]
+fn test_planner_excludes_forks_from_workspace_trust_and_direnv_allow() {
+    let owned_missing = sample_entry("owned-missing");
+    let mut fork_missing = sample_entry("fork-missing");
+    fork_missing.fork = true;
+    let owned_misplaced = sample_entry("owned-misplaced");
+    let mut fork_misplaced = sample_entry("fork-misplaced");
+    fork_misplaced.fork = true;
+
+    let catalog = Catalog {
+        schema_version: 1,
+        repositories: vec![owned_missing, fork_missing, owned_misplaced, fork_misplaced],
+    };
+
+    let mut obs_owned = sample_observed(
+        "/legacy/owned-misplaced",
+        Some("git@github.com:nhooey/owned-misplaced.git"),
+    );
+    obs_owned.has_direnv_dir = true;
+    obs_owned.has_envrc = true;
+
+    let mut obs_fork = sample_observed(
+        "/legacy/fork-misplaced",
+        Some("git@github.com:nhooey/fork-misplaced.git"),
+    );
+    obs_fork.has_direnv_dir = true;
+    obs_fork.has_envrc = true;
+
+    let observed = ObservedCheckouts {
+        canonical_root: PathBuf::from("/home/tester/code/repos"),
+        workspaces_root: Some(PathBuf::from("/home/tester/code/workspaces")),
+        legacy_roots: vec![PathBuf::from("/legacy")],
+        canonical_root_volume: Some(1),
+        checkouts: vec![obs_owned, obs_fork],
+    };
+
+    let diff_res = diff(&catalog, &observed);
+    assert!(diff_res.conflicts.is_empty());
+    let planned = plan(&diff_res, &observed, &PlanOptions::default());
+
+    let trust_ops: Vec<_> = planned
+        .operations
+        .iter()
+        .filter_map(|op| match &op.kind {
+            OpKind::RegisterWorkspaceTrust {
+                id,
+                checkout_path,
+                worktrees_path,
+                ..
+            } => Some((
+                id.repo.as_str(),
+                checkout_path.as_path(),
+                worktrees_path.as_path(),
+            )),
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(
+        trust_ops,
+        vec![
+            (
+                "owned-misplaced",
+                Path::new("/home/tester/code/repos/github.com/nhooey/owned-misplaced"),
+                Path::new("/home/tester/code/workspaces/github.com/nhooey/owned-misplaced"),
+            ),
+            (
+                "owned-missing",
+                Path::new("/home/tester/code/repos/github.com/nhooey/owned-missing"),
+                Path::new("/home/tester/code/workspaces/github.com/nhooey/owned-missing"),
+            ),
+        ]
+    );
+
+    // Forks are still cloned/moved, but never trusted or auto-allowed via direnv.
+    assert!(planned.operations.iter().any(|op| matches!(
+        &op.kind,
+        OpKind::Clone { id, .. } if id.repo == "fork-missing"
+    )));
+    assert!(planned.operations.iter().any(|op| matches!(
+        &op.kind,
+        OpKind::MoveCheckout { id, .. } if id.repo == "fork-misplaced"
+    )));
+
+    let quarantine_envrc: Vec<_> = planned
+        .operations
+        .iter()
+        .filter_map(|op| match &op.kind {
+            OpKind::QuarantineLocalState { id, has_envrc, .. } => {
+                Some((id.repo.as_str(), *has_envrc))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        quarantine_envrc,
+        vec![("fork-misplaced", false), ("owned-misplaced", true)]
+    );
+
+    let script = emit_script(&planned);
+    assert!(
+        script.contains("direnv allow /home/tester/code/repos/github.com/nhooey/owned-misplaced")
+    );
+    assert!(
+        !script.contains("direnv allow /home/tester/code/repos/github.com/nhooey/fork-misplaced")
+    );
+}
