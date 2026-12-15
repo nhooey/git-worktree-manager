@@ -23,6 +23,14 @@ fn test_backup_names() {
             Some("ssh://git@github.com/nhooey/amqp.git/"),
             pair("nhooey", "amqp"),
         ),
+        (
+            Some("git@git.example.com:acme/infra/service.git"),
+            pair("acme/infra", "service"),
+        ),
+        (
+            Some("https://gitlab.com/example-org/subteam/engine.git"),
+            pair("example-org/subteam", "engine"),
+        ),
         (Some("file:///srv/git/xtdb.git"), pair("git", "xtdb")),
         (Some("/tmp/x/repo.remote.git"), pair("x", "repo.remote")),
         (None, pair("local", "scratch")),

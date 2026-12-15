@@ -3,7 +3,7 @@
 //!
 //! Matches `schemas/multi-forge-catalog.v1.schema.json`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -39,6 +39,14 @@ impl RepoId {
     /// Canonical local checkout path: `${root}/${forge}/${owner}/${repo}`.
     pub fn canonical_path(&self, root: &Path) -> PathBuf {
         root.join(&self.forge).join(&self.owner).join(&self.repo)
+    }
+
+    /// Canonical linked workspaces container path: `${workspaces_root}/${forge}/${owner}/${repo}`.
+    pub fn workspaces_path(&self, workspaces_root: &Path) -> PathBuf {
+        workspaces_root
+            .join(&self.forge)
+            .join(&self.owner)
+            .join(&self.repo)
     }
 
     /// Case-insensitive identity comparison used for remote URL matching.
@@ -221,9 +229,30 @@ impl Catalog {
 }
 
 fn validate_repo_id(id: &RepoId, field: &str) -> Result<(), Failure> {
-    if id.forge.trim().is_empty() || id.owner.trim().is_empty() || id.repo.trim().is_empty() {
+    let forge = id.forge.trim();
+    let owner = id.owner.trim();
+    let repo = id.repo.trim();
+    if forge.is_empty() || owner.is_empty() || repo.is_empty() {
         return Err(Failure::unreadable(format!(
             "catalog {field} must have non-empty forge, owner, and repo"
+        )));
+    }
+    if forge.contains('/') || matches!(forge, "." | "..") {
+        return Err(Failure::unreadable(format!(
+            "catalog {field} forge '{forge}' must be a single path segment"
+        )));
+    }
+    if repo.contains('/') || matches!(repo, "." | "..") {
+        return Err(Failure::unreadable(format!(
+            "catalog {field} repo '{repo}' must be a single path segment"
+        )));
+    }
+    if owner
+        .split('/')
+        .any(|seg| seg.is_empty() || matches!(seg, "." | ".."))
+    {
+        return Err(Failure::unreadable(format!(
+            "catalog {field} owner '{owner}' contains an invalid path segment"
         )));
     }
     Ok(())
@@ -266,19 +295,44 @@ impl ParsedRemote {
     }
 }
 
-/// Maps well-known forge hostnames to their canonical forge identifier.
-pub fn host_to_forge(host: &str) -> String {
+/// Built-in SSH host alias to canonical FQDN forge mappings (empty by default;
+/// pass host aliases via `--ssh-alias` or caller configuration).
+pub const DEFAULT_SSH_HOST_ALIASES: &[(&str, &str)] = &[];
+
+/// Maps a remote hostname (or SSH host alias) to its canonical FQDN forge
+/// identifier (e.g. `github.com`, `gitlab.com`, `codeberg.org`,
+/// `git.example.com`), resolving configured `aliases`.
+pub fn canonicalize_host(host: &str, aliases: &BTreeMap<String, String>) -> String {
     let lower = host.to_ascii_lowercase();
-    match lower.as_str() {
-        "github.com" => "github".to_owned(),
-        "gitlab.com" => "gitlab".to_owned(),
-        "codeberg.org" => "codeberg".to_owned(),
-        _ => lower,
+    if let Some(mapped) = aliases.get(&lower) {
+        return mapped.to_ascii_lowercase();
     }
+    for (alias, canonical) in DEFAULT_SSH_HOST_ALIASES {
+        if lower == *alias {
+            return (*canonical).to_owned();
+        }
+    }
+    lower
 }
 
-/// Parses an SSH, HTTPS, HTTP, or file git remote URL into `(forge, owner, repo, protocol)`.
+/// Maps a remote hostname to its canonical FQDN forge identifier using built-in
+/// SSH host alias defaults (no collapsing of `github.com` -> `github`).
+pub fn host_to_forge(host: &str) -> String {
+    canonicalize_host(host, &BTreeMap::new())
+}
+
+/// Parses an SSH, HTTPS, HTTP, or file git remote URL into
+/// `(forge, namespace, repo, protocol)`, preserving multi-segment namespaces
+/// (such as GitLab/GHE subgroups) and resolving built-in SSH host aliases.
 pub fn parse_remote_url(raw: &str) -> Option<ParsedRemote> {
+    parse_remote_url_with_aliases(raw, &BTreeMap::new())
+}
+
+/// Parses a git remote URL with additional `ssh_aliases` (`alias -> canonical_fqdn`).
+pub fn parse_remote_url_with_aliases(
+    raw: &str,
+    ssh_aliases: &BTreeMap<String, String>,
+) -> Option<ParsedRemote> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -297,27 +351,34 @@ pub fn parse_remote_url(raw: &str) -> Option<ParsedRemote> {
         .split('/')
         .filter(|segment| !segment.is_empty())
         .collect();
-    let (owner, repo_raw) = match segments.as_slice() {
-        [.., owner, repo] => (*owner, *repo),
-        _ => return None,
+    if segments.len() < 2 {
+        return None;
+    }
+    let repo_raw = *segments.last()?;
+    let namespace_parts = if protocol == RemoteProtocol::File && host.is_empty() {
+        &segments[segments.len() - 2..segments.len() - 1]
+    } else {
+        &segments[..segments.len() - 1]
     };
     let repo = repo_raw.strip_suffix(".git").unwrap_or(repo_raw);
-    if owner.is_empty()
-        || repo.is_empty()
-        || ["", ".", ".."].contains(&owner)
-        || ["", ".", ".."].contains(&repo)
+    if repo.is_empty()
+        || matches!(repo, "." | "..")
+        || namespace_parts
+            .iter()
+            .any(|seg| seg.is_empty() || matches!(*seg, "." | ".."))
     {
         return None;
     }
+    let owner = namespace_parts.join("/");
     let forge = if host.is_empty() {
         "local".to_owned()
     } else {
-        host_to_forge(&host)
+        canonicalize_host(&host, ssh_aliases)
     };
     Some(ParsedRemote {
         forge,
         host,
-        owner: owner.to_owned(),
+        owner,
         repo: repo.to_owned(),
         protocol,
         raw: trimmed.to_owned(),
@@ -329,26 +390,52 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_parse_remote_url_ssh_and_https() {
+    fn test_parse_remote_url_ssh_https_fqdn_aliases_and_subgroups() {
         let ssh = parse_remote_url("git@github.com:nhooey/git-worktree-manager.git").expect("ssh");
-        assert_eq!(ssh.forge, "github");
+        assert_eq!(ssh.forge, "github.com");
         assert_eq!(ssh.owner, "nhooey");
         assert_eq!(ssh.repo, "git-worktree-manager");
         assert_eq!(ssh.protocol, RemoteProtocol::Ssh);
 
         let https =
             parse_remote_url("https://github.com/nhooey/git-worktree-manager.git").expect("https");
-        assert_eq!(https.forge, "github");
+        assert_eq!(https.forge, "github.com");
         assert_eq!(https.owner, "nhooey");
         assert_eq!(https.repo, "git-worktree-manager");
         assert_eq!(https.protocol, RemoteProtocol::Https);
 
         let codeberg =
             parse_remote_url("ssh://git@codeberg.org/nhooey/example.git").expect("codeberg");
-        assert_eq!(codeberg.forge, "codeberg");
+        assert_eq!(codeberg.forge, "codeberg.org");
         assert_eq!(codeberg.owner, "nhooey");
         assert_eq!(codeberg.repo, "example");
         assert_eq!(codeberg.protocol, RemoteProtocol::Ssh);
+
+        // Custom SSH host alias mapping resolves to canonical FQDN.
+        let mut custom = BTreeMap::new();
+        custom.insert("gh-work".to_owned(), "github.com".to_owned());
+        let custom_parsed =
+            parse_remote_url_with_aliases("git@gh-work:acme/service.git", &custom).expect("custom");
+        assert_eq!(custom_parsed.forge, "github.com");
+        assert_eq!(custom_parsed.owner, "acme");
+        assert_eq!(custom_parsed.repo, "service");
+
+        // Multi-segment GitLab / GHE subgroups are preserved intact.
+        let gitlab = parse_remote_url("git@git.example.com:acme/infra/service.git")
+            .expect("gitlab subgroup");
+        assert_eq!(gitlab.forge, "git.example.com");
+        assert_eq!(gitlab.owner, "acme/infra");
+        assert_eq!(gitlab.repo, "service");
+
+        let nested =
+            parse_remote_url("https://gitlab.com/example-org/subteam/engine.git").expect("nested");
+        assert_eq!(nested.forge, "gitlab.com");
+        assert_eq!(nested.owner, "example-org/subteam");
+        assert_eq!(nested.repo, "engine");
+        assert_eq!(
+            nested.repo_id().canonical_path(Path::new("/code/repos")),
+            PathBuf::from("/code/repos/gitlab.com/example-org/subteam/engine")
+        );
     }
 
     #[test]

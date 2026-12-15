@@ -118,7 +118,7 @@ impl Command {
             Self::Hook(commands::hook::Command::PostRewrite(_)) => CommandName::HookPostRewrite,
             Self::Hook(commands::hook::Command::Install(_)) => CommandName::HookInstall,
             Self::Hook(commands::hook::Command::Uninstall(_)) => CommandName::HookUninstall,
-            Self::Hook(commands::hook::Command::PreToolUse) => CommandName::HookPreToolUse,
+            Self::Hook(commands::hook::Command::PreToolUse(_)) => CommandName::HookPreToolUse,
         }
     }
 

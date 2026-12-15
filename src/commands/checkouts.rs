@@ -1,6 +1,7 @@
 //! `checkouts`: observe, diff, plan, apply, and verify canonical local
 //! checkouts against a multi-forge catalog.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -10,13 +11,14 @@ use serde::Serialize;
 use crate::checkouts::apply::{ApplyReport, OpOutcome, apply_plan};
 use crate::checkouts::catalog::Catalog;
 use crate::checkouts::diff::{Conflict, DeltaKind, DiffResult, diff};
-use crate::checkouts::observe::{ObservedCheckouts, observe_checkouts};
+use crate::checkouts::observe::{ObservedCheckouts, observe_checkouts_with_aliases};
 use crate::checkouts::plan::{CheckoutPlan, PlanOptions, plan};
 use crate::checkouts::preflight::{PreflightReport, validate_plan};
 use crate::checkouts::script::emit_script;
 use crate::checkouts::trust::TrustRegistry;
 use crate::cli::{DryRunArg, Format, FormatArg};
 use crate::commands::{Status, print_json};
+use crate::config::{LayoutConfig, LayoutOverrides};
 use crate::model::ids::CommandName;
 use crate::model::report::SCHEMA;
 use crate::names;
@@ -40,12 +42,18 @@ pub struct CatalogArgs {
     /// Path to the canonical multi-forge catalog JSON (supports process substitution)
     #[arg(long, value_name = "file")]
     pub catalog: PathBuf,
-    /// Canonical checkout root (default: $HOME/git)
-    #[arg(long, value_name = "dir")]
+    /// Canonical checkout root (overrides GIT_WORKTREE_MANAGER_REPOS_ROOT / config.toml)
+    #[arg(long = "repos-root", alias = "root", value_name = "dir")]
     pub root: Option<PathBuf>,
+    /// Optional external linked workspaces root (overrides GIT_WORKTREE_MANAGER_WORKSPACES_ROOT / config.toml; falls back to sibling <repo>.worktrees/)
+    #[arg(long = "workspaces-root", value_name = "dir")]
+    pub workspaces_root: Option<PathBuf>,
     /// Legacy checkout roots to scan during migration (repeatable)
     #[arg(long = "legacy-root", value_name = "dir")]
     pub legacy_roots: Vec<PathBuf>,
+    /// Extra SSH host alias to canonical FQDN forge mapping `alias=fqdn` (repeatable)
+    #[arg(long = "ssh-alias", value_name = "alias=fqdn")]
+    pub ssh_aliases: Vec<String>,
 }
 
 #[derive(clap::Args, Clone, Debug, PartialEq, Eq)]
@@ -66,11 +74,19 @@ pub struct PlanArgs {
     /// Confirm removal of clean archived/absent checkouts after bare-repo archiving
     #[arg(long)]
     pub confirm_retire: bool,
-    /// Path to the ~/code symlink to swap atomically after moves
-    #[arg(long, value_name = "path", requires = "code_target")]
+    /// Only plan missing checkouts (clone and trust newly provisioned repos)
+    #[arg(long)]
+    pub only_missing: bool,
+    /// Path to the views symlink to swap atomically after moves (overrides GIT_WORKTREE_MANAGER_VIEWS_SYMLINK / config.toml)
+    #[arg(
+        long,
+        alias = "views-symlink",
+        value_name = "path",
+        requires = "code_target"
+    )]
     pub code_symlink: Option<PathBuf>,
-    /// Target directory/derivation for the ~/code symlink swap
-    #[arg(long, value_name = "path", requires = "code_symlink")]
+    /// Target directory/derivation for the views symlink swap
+    #[arg(long, value_name = "path")]
     pub code_target: Option<PathBuf>,
     #[command(flatten)]
     pub format: FormatArg,
@@ -85,11 +101,19 @@ pub struct ApplyArgs {
     /// Confirm removal of clean archived/absent checkouts after bare-repo archiving
     #[arg(long)]
     pub confirm_retire: bool,
-    /// Path to the ~/code symlink to swap atomically after moves
-    #[arg(long, value_name = "path", requires = "code_target")]
+    /// Only apply missing checkouts (clone and trust newly provisioned repos)
+    #[arg(long)]
+    pub only_missing: bool,
+    /// Path to the views symlink to swap atomically after moves (overrides GIT_WORKTREE_MANAGER_VIEWS_SYMLINK / config.toml)
+    #[arg(
+        long,
+        alias = "views-symlink",
+        value_name = "path",
+        requires = "code_target"
+    )]
     pub code_symlink: Option<PathBuf>,
-    /// Target directory/derivation for the ~/code symlink swap
-    #[arg(long, value_name = "path", requires = "code_symlink")]
+    /// Target directory/derivation for the views symlink swap
+    #[arg(long, value_name = "path")]
     pub code_target: Option<PathBuf>,
     #[command(flatten)]
     pub format: FormatArg,
@@ -100,6 +124,8 @@ struct StatusReport {
     schema: u32,
     command: CommandName,
     canonical_root: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspaces_root: Option<PathBuf>,
     observed: ObservedCheckouts,
     diff: DiffResult,
 }
@@ -109,6 +135,8 @@ struct PlanReport {
     schema: u32,
     command: CommandName,
     canonical_root: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspaces_root: Option<PathBuf>,
     diff: DiffResult,
     plan: CheckoutPlan,
     preflight: PreflightReport,
@@ -121,6 +149,8 @@ struct ApplyCommandReport {
     schema: u32,
     command: CommandName,
     canonical_root: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspaces_root: Option<PathBuf>,
     diff: DiffResult,
     plan: CheckoutPlan,
     apply: ApplyReport,
@@ -135,18 +165,76 @@ pub fn run(command: &Command, system: &mut impl System) -> Result<Status, Failur
     }
 }
 
-fn resolve_canonical_root(
+struct ResolvedLayout {
+    canonical_root: PathBuf,
+    workspaces_root: Option<PathBuf>,
+    views_symlink: Option<PathBuf>,
+    ssh_aliases: BTreeMap<String, String>,
+}
+
+fn resolve_layout(
     system: &impl System,
-    explicit: Option<&Path>,
-) -> Result<PathBuf, Failure> {
-    if let Some(path) = explicit {
-        return Ok(path.to_path_buf());
+    catalog_args: &CatalogArgs,
+    code_symlink: Option<&Path>,
+) -> Result<ResolvedLayout, Failure> {
+    let cli_aliases = parse_ssh_aliases(&catalog_args.ssh_aliases)?;
+    let cfg = LayoutConfig::load(
+        system,
+        &LayoutOverrides {
+            repos_root: catalog_args.root.as_deref(),
+            workspaces_root: catalog_args.workspaces_root.as_deref(),
+            views_symlink: code_symlink,
+            ssh_aliases: Some(&cli_aliases),
+        },
+    )?;
+    let canonical_root = cfg.repos_root.ok_or_else(|| {
+        Failure::unreadable(
+            "no repositories root configured; pass --repos-root <dir>, set GIT_WORKTREE_MANAGER_REPOS_ROOT, or set repos_root in config.toml",
+        )
+    })?;
+    Ok(ResolvedLayout {
+        canonical_root,
+        workspaces_root: cfg.workspaces_root,
+        views_symlink: cfg.views_symlink,
+        ssh_aliases: cfg.ssh_aliases,
+    })
+}
+
+fn resolve_views_swap(
+    views_symlink: Option<PathBuf>,
+    code_target: Option<&Path>,
+) -> Result<(Option<PathBuf>, Option<PathBuf>), Failure> {
+    match code_target {
+        Some(target) => {
+            let link = views_symlink.ok_or_else(|| {
+                Failure::unreadable(
+                    "--code-target requires --code-symlink, GIT_WORKTREE_MANAGER_VIEWS_SYMLINK, or views_symlink in config.toml",
+                )
+            })?;
+            Ok((Some(link), Some(target.to_path_buf())))
+        }
+        None => Ok((None, None)),
     }
-    system
-        .environment()
-        .home()
-        .map(|home| home.join("git"))
-        .ok_or_else(|| Failure::unreadable("HOME is unset; pass --root explicitly"))
+}
+
+fn parse_ssh_aliases(raw: &[String]) -> Result<BTreeMap<String, String>, Failure> {
+    let mut map = BTreeMap::new();
+    for item in raw {
+        let Some((alias, forge)) = item.split_once('=') else {
+            return Err(Failure::unreadable(format!(
+                "invalid --ssh-alias '{item}'; expected alias=fqdn"
+            )));
+        };
+        let alias = alias.trim().to_ascii_lowercase();
+        let forge = forge.trim().to_ascii_lowercase();
+        if alias.is_empty() || forge.is_empty() {
+            return Err(Failure::unreadable(format!(
+                "invalid --ssh-alias '{item}'; alias and fqdn must be non-empty"
+            )));
+        }
+        map.insert(alias, forge);
+    }
+    Ok(map)
 }
 
 fn load_catalog(system: &impl System, path: &Path) -> Result<Catalog, Failure> {
@@ -162,9 +250,20 @@ fn run_status(
     fail_on_drift: bool,
     system: &mut impl System,
 ) -> Result<Status, Failure> {
-    let canonical_root = resolve_canonical_root(system, args.catalog.root.as_deref())?;
+    let ResolvedLayout {
+        canonical_root,
+        workspaces_root,
+        ssh_aliases,
+        ..
+    } = resolve_layout(system, &args.catalog, None)?;
     let catalog = load_catalog(system, &args.catalog.catalog)?;
-    let observed = observe_checkouts(system, &canonical_root, &args.catalog.legacy_roots)?;
+    let observed = observe_checkouts_with_aliases(
+        system,
+        &canonical_root,
+        workspaces_root.as_deref(),
+        &args.catalog.legacy_roots,
+        &ssh_aliases,
+    )?;
     let diff_result = diff(&catalog, &observed);
     let clean = diff_result.is_clean();
 
@@ -174,13 +273,18 @@ fn run_status(
                 schema: SCHEMA,
                 command,
                 canonical_root,
+                workspaces_root,
                 observed,
                 diff: diff_result,
             };
             print_json(system, &report)?;
         }
         Format::Text => {
-            system.print(&render_diff_text(&canonical_root, &diff_result))?;
+            system.print(&render_diff_text(
+                &canonical_root,
+                workspaces_root.as_deref(),
+                &diff_result,
+            ))?;
         }
     }
 
@@ -192,15 +296,30 @@ fn run_status(
 }
 
 fn run_plan(args: &PlanArgs, system: &mut impl System) -> Result<Status, Failure> {
-    let canonical_root = resolve_canonical_root(system, args.catalog.root.as_deref())?;
+    let ResolvedLayout {
+        canonical_root,
+        workspaces_root,
+        views_symlink,
+        ssh_aliases,
+    } = resolve_layout(system, &args.catalog, args.code_symlink.as_deref())?;
+    let (code_symlink, code_target) =
+        resolve_views_swap(views_symlink, args.code_target.as_deref())?;
     let catalog = load_catalog(system, &args.catalog.catalog)?;
-    let observed = observe_checkouts(system, &canonical_root, &args.catalog.legacy_roots)?;
+    let observed = observe_checkouts_with_aliases(
+        system,
+        &canonical_root,
+        workspaces_root.as_deref(),
+        &args.catalog.legacy_roots,
+        &ssh_aliases,
+    )?;
     let diff_result = diff(&catalog, &observed);
     let options = PlanOptions {
+        workspaces_root: workspaces_root.clone(),
         backup_root: names::backup_root(system.environment()),
         confirm_retire: args.confirm_retire,
-        code_symlink: args.code_symlink.clone(),
-        code_target: args.code_target.clone(),
+        only_missing: args.only_missing,
+        code_symlink,
+        code_target,
     };
     let planned = plan(&diff_result, &observed, &options);
     let preflight = validate_plan(system, &planned, &observed)?;
@@ -217,6 +336,7 @@ fn run_plan(args: &PlanArgs, system: &mut impl System) -> Result<Status, Failure
                 schema: SCHEMA,
                 command: CommandName::CheckoutsPlan,
                 canonical_root,
+                workspaces_root,
                 diff: diff_result,
                 plan: planned,
                 preflight,
@@ -225,7 +345,8 @@ fn run_plan(args: &PlanArgs, system: &mut impl System) -> Result<Status, Failure
             print_json(system, &report)?;
         }
         Format::Text => {
-            let mut text = render_diff_text(&canonical_root, &diff_result);
+            let mut text =
+                render_diff_text(&canonical_root, workspaces_root.as_deref(), &diff_result);
             let _ = writeln!(text, "Planned operations: {}", planned.operations.len());
             for op in &planned.operations {
                 let _ = writeln!(text, "  - {}", op.id);
@@ -247,15 +368,30 @@ fn run_plan(args: &PlanArgs, system: &mut impl System) -> Result<Status, Failure
 }
 
 fn run_apply(args: &ApplyArgs, system: &mut impl System) -> Result<Status, Failure> {
-    let canonical_root = resolve_canonical_root(system, args.catalog.root.as_deref())?;
+    let ResolvedLayout {
+        canonical_root,
+        workspaces_root,
+        views_symlink,
+        ssh_aliases,
+    } = resolve_layout(system, &args.catalog, args.code_symlink.as_deref())?;
+    let (code_symlink, code_target) =
+        resolve_views_swap(views_symlink, args.code_target.as_deref())?;
     let catalog = load_catalog(system, &args.catalog.catalog)?;
-    let observed = observe_checkouts(system, &canonical_root, &args.catalog.legacy_roots)?;
+    let observed = observe_checkouts_with_aliases(
+        system,
+        &canonical_root,
+        workspaces_root.as_deref(),
+        &args.catalog.legacy_roots,
+        &ssh_aliases,
+    )?;
     let diff_result = diff(&catalog, &observed);
     let options = PlanOptions {
+        workspaces_root: workspaces_root.clone(),
         backup_root: names::backup_root(system.environment()),
         confirm_retire: args.confirm_retire,
-        code_symlink: args.code_symlink.clone(),
-        code_target: args.code_target.clone(),
+        only_missing: args.only_missing,
+        code_symlink,
+        code_target,
     };
     let planned = plan(&diff_result, &observed, &options);
     let registry = TrustRegistry::default_adapters();
@@ -268,6 +404,7 @@ fn run_apply(args: &ApplyArgs, system: &mut impl System) -> Result<Status, Failu
                 schema: SCHEMA,
                 command: CommandName::CheckoutsApply,
                 canonical_root,
+                workspaces_root,
                 diff: diff_result,
                 plan: planned,
                 apply: apply_report,
@@ -275,7 +412,8 @@ fn run_apply(args: &ApplyArgs, system: &mut impl System) -> Result<Status, Failu
             print_json(system, &report)?;
         }
         Format::Text => {
-            let mut text = render_diff_text(&canonical_root, &diff_result);
+            let mut text =
+                render_diff_text(&canonical_root, workspaces_root.as_deref(), &diff_result);
             if !apply_report.preflight.ok {
                 let _ = writeln!(
                     text,
@@ -314,9 +452,16 @@ fn run_apply(args: &ApplyArgs, system: &mut impl System) -> Result<Status, Failu
     })
 }
 
-fn render_diff_text(canonical_root: &Path, diff_result: &DiffResult) -> String {
+fn render_diff_text(
+    canonical_root: &Path,
+    workspaces_root: Option<&Path>,
+    diff_result: &DiffResult,
+) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "Canonical root: {}", canonical_root.display());
+    if let Some(ws) = workspaces_root {
+        let _ = writeln!(out, "Workspaces root: {}", ws.display());
+    }
     for delta in &diff_result.deltas {
         let label = delta
             .id

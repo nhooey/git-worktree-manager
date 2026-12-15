@@ -1,10 +1,10 @@
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::checkouts::catalog::{Catalog, CatalogEntry, CheckoutPolicy, RepoId, parse_remote_url};
 use crate::checkouts::diff::{DeltaKind, diff};
-use crate::checkouts::observe::{ObservedCheckout, ObservedCheckouts};
+use crate::checkouts::observe::{ObservedCheckout, ObservedCheckouts, observe_checkouts};
 use crate::checkouts::plan::{CheckoutPlan, OpKind, PlanOptions, PlannedOp, plan};
 use crate::checkouts::preflight::{
     PreflightIssueKind, check_move_graph, find_unsafe_code_entry, validate_plan,
@@ -15,7 +15,7 @@ use crate::checkouts::trust::{
     TrustAdapterResult, TrustFs, TrustRegistry, TrustStatus, WorkspaceTrustAdapter,
 };
 use crate::environment::Environment;
-use crate::system::{Failure, Fake, FakeFile};
+use crate::system::{Completed, Failure, Fake, FakeFile, args as git_args};
 
 fn fake_system() -> Fake {
     let mut env = Environment::default();
@@ -30,7 +30,7 @@ fn sample_entry(repo: &str) -> CatalogEntry {
         clone_url: format!("git@github.com:nhooey/{repo}.git"),
         default_branch: "main".to_owned(),
         fork: false,
-        id: RepoId::new("github", "nhooey", repo),
+        id: RepoId::new("github.com", "nhooey", repo),
         moved_from: vec![],
         provenance: vec!["github/repos.nix".to_owned()],
         topics: vec![],
@@ -57,14 +57,14 @@ fn sample_observed(path: &str, origin: Option<&str>) -> ObservedCheckout {
         has_direnv_dir: false,
         has_envrc: false,
         volume: Some(1),
-        in_canonical_root: path.starts_with("/git/"),
+        in_canonical_root: path.starts_with("/home/tester/code/repos/"),
     }
 }
 
 #[test]
 fn test_planner_orders_move_worktrees_before_repair_and_rewrites_cross_repo_hooks() {
     let mut hooks_repo = sample_entry("hooks-repo");
-    hooks_repo.moved_from = vec![RepoId::new("github", "nhooey", "old-hooks")];
+    hooks_repo.moved_from = vec![RepoId::new("github.com", "nhooey", "old-hooks")];
     let consumer = sample_entry("consumer");
 
     let catalog = Catalog {
@@ -82,13 +82,14 @@ fn test_planner_orders_move_worktrees_before_repair_and_rewrites_cross_repo_hook
     obs_hooks.has_envrc = true;
 
     let mut obs_consumer = sample_observed(
-        "/git/github/nhooey/consumer",
+        "/home/tester/code/repos/github.com/nhooey/consumer",
         Some("git@github.com:nhooey/consumer.git"),
     );
     obs_consumer.core_hooks_path = Some(PathBuf::from("/legacy/old-hooks/scripts/hooks"));
 
     let observed = ObservedCheckouts {
-        canonical_root: PathBuf::from("/git"),
+        canonical_root: PathBuf::from("/home/tester/code/repos"),
+        workspaces_root: Some(PathBuf::from("/home/tester/code/workspaces")),
         legacy_roots: vec![PathBuf::from("/legacy")],
         canonical_root_volume: Some(1),
         checkouts: vec![obs_hooks, obs_consumer],
@@ -113,6 +114,69 @@ fn test_planner_orders_move_worktrees_before_repair_and_rewrites_cross_repo_hook
     assert!(pos("move:") < pos("rewrite-hooks:"));
     assert!(pos("move:") < pos("trust:"));
 
+    let move_wt = planned
+        .operations
+        .iter()
+        .find_map(|op| match &op.kind {
+            OpKind::MoveWorktrees {
+                source,
+                destination,
+                ..
+            } => Some((source.clone(), destination.clone())),
+            _ => None,
+        })
+        .expect("move-worktrees op");
+    assert_eq!(
+        move_wt,
+        (
+            PathBuf::from("/legacy/old-hooks.worktrees"),
+            PathBuf::from("/home/tester/code/workspaces/github.com/nhooey/hooks-repo"),
+        )
+    );
+
+    let repair_wt = planned
+        .operations
+        .iter()
+        .find_map(|op| match &op.kind {
+            OpKind::RepairWorktrees { worktree_paths, .. } => Some(worktree_paths.clone()),
+            _ => None,
+        })
+        .expect("repair-worktrees op");
+    assert_eq!(
+        repair_wt,
+        vec![PathBuf::from(
+            "/home/tester/code/workspaces/github.com/nhooey/hooks-repo/feat"
+        )]
+    );
+
+    let trust_paths = planned
+        .operations
+        .iter()
+        .find_map(|op| match &op.kind {
+            OpKind::RegisterWorkspaceTrust {
+                checkout_path,
+                worktrees_path,
+                workspace_paths,
+                ..
+            } => Some((
+                checkout_path.clone(),
+                worktrees_path.clone(),
+                workspace_paths.clone(),
+            )),
+            _ => None,
+        })
+        .expect("trust op");
+    assert_eq!(
+        trust_paths,
+        (
+            PathBuf::from("/home/tester/code/repos/github.com/nhooey/hooks-repo"),
+            PathBuf::from("/home/tester/code/workspaces/github.com/nhooey/hooks-repo"),
+            vec![PathBuf::from(
+                "/home/tester/code/workspaces/github.com/nhooey/hooks-repo/feat"
+            )],
+        )
+    );
+
     let rewrite = planned
         .operations
         .iter()
@@ -123,7 +187,7 @@ fn test_planner_orders_move_worktrees_before_repair_and_rewrites_cross_repo_hook
         .expect("rewrite-hooks op");
     assert_eq!(
         rewrite,
-        PathBuf::from("/git/github/nhooey/hooks-repo/scripts/hooks")
+        PathBuf::from("/home/tester/code/repos/github.com/nhooey/hooks-repo/scripts/hooks")
     );
 
     let script = emit_script(&planned);
@@ -220,13 +284,14 @@ fn test_preflight_rejects_active_git_locks_and_unsafe_code_dir() {
     let mut system = fake_system()
         .with_file("/legacy/app/.git/index.lock", b"locked")
         .with_file("/legacy/app/.git/refs/heads/main.lock", b"locked")
-        .with_file("/home/tester/code/stray.txt", b"do not delete");
+        .with_file("/home/tester/code/views/stray.txt", b"do not delete");
     system
         .files
         .insert(PathBuf::from("/legacy/app"), FakeFile::Dir);
 
     let obs = ObservedCheckouts {
-        canonical_root: PathBuf::from("/git"),
+        canonical_root: PathBuf::from("/home/tester/code/repos"),
+        workspaces_root: Some(PathBuf::from("/home/tester/code/workspaces")),
         legacy_roots: vec![PathBuf::from("/legacy")],
         canonical_root_volume: Some(1),
         checkouts: vec![sample_observed(
@@ -244,8 +309,8 @@ fn test_preflight_rejects_active_git_locks_and_unsafe_code_dir() {
         &diff_res,
         &obs,
         &PlanOptions {
-            code_symlink: Some(PathBuf::from("/home/tester/code")),
-            code_target: Some(PathBuf::from("/nix/store/fake-code-tree")),
+            code_symlink: Some(PathBuf::from("/home/tester/code/views")),
+            code_target: Some(PathBuf::from("/nix/store/fake-code-views")),
             ..PlanOptions::default()
         },
     );
@@ -265,17 +330,124 @@ fn test_preflight_rejects_active_git_locks_and_unsafe_code_dir() {
             .any(|i| i.kind == PreflightIssueKind::UnsafeCodeDir)
     );
 
-    // A code dir containing only symlinks and `.DS_Store` is safe.
+    // Passing ~/code (ancestor of ~/code/repos and ~/code/workspaces) to
+    // --code-symlink must be rejected even when ~/code does not exist yet.
+    let empty_code_system = fake_system();
+    let bad_root_plan = plan(
+        &diff_res,
+        &obs,
+        &PlanOptions {
+            code_symlink: Some(PathBuf::from("/home/tester/code")),
+            code_target: Some(PathBuf::from("/nix/store/fake-code-views")),
+            ..PlanOptions::default()
+        },
+    );
+    let bad_root_report =
+        validate_plan(&empty_code_system, &bad_root_plan, &obs).expect("preflight");
+    assert!(
+        bad_root_report
+            .issues
+            .iter()
+            .any(|i| i.kind == PreflightIssueKind::UnsafeCodeDir),
+        "swapping ~/code must be rejected when ~/code/repos lives beneath it"
+    );
+
+    // A ~/code/views dir containing only symlinks and `.DS_Store` is safe.
     let safe_system = fake_system()
         .with_link(
-            "/home/tester/safe-code/by-owner/app",
-            "/git/github/nhooey/app",
+            "/home/tester/code/views/by-owner/app",
+            "/home/tester/code/repos/github/nhooey/app",
         )
-        .with_file("/home/tester/safe-code/.DS_Store", b"");
+        .with_file("/home/tester/code/views/.DS_Store", b"");
     assert_eq!(
-        find_unsafe_code_entry(&safe_system, &PathBuf::from("/home/tester/safe-code"))
+        find_unsafe_code_entry(&safe_system, &PathBuf::from("/home/tester/code/views"))
             .expect("check"),
         None
+    );
+}
+
+fn stub_clean_repo(system: &mut Fake, path: &str, origin: &str) {
+    let dir = PathBuf::from(path);
+    system.files.insert(dir.join(".git"), FakeFile::Dir);
+    let ok = |stdout: &str| Completed {
+        code: 0,
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: String::new(),
+    };
+    let miss = Completed {
+        code: 1,
+        stdout: vec![],
+        stderr: String::new(),
+    };
+    for (argv, answer) in [
+        (
+            vec!["config", "--local", "--get", "remote.origin.url"],
+            ok(origin),
+        ),
+        (
+            vec!["rev-parse", "--verify", "--quiet", "HEAD"],
+            ok("0123456789abcdef0123456789abcdef01234567\n"),
+        ),
+        (
+            vec!["symbolic-ref", "--quiet", "--short", "HEAD"],
+            ok("main\n"),
+        ),
+        (vec!["status", "--porcelain=v1"], ok("")),
+        (
+            vec!["rev-list", "--branches", "--not", "--remotes", "--count"],
+            ok("0\n"),
+        ),
+        (vec!["stash", "list"], ok("")),
+        (
+            vec!["worktree", "list", "--porcelain"],
+            ok(&format!("worktree {path}\n")),
+        ),
+        (vec!["config", "--local", "--get", "core.hooksPath"], miss),
+    ] {
+        system.git.insert((dir.clone(), git_args(argv)), answer);
+    }
+}
+
+#[test]
+fn test_observe_skips_workspaces_root_and_legacy_worktrees() {
+    let mut system = fake_system();
+    stub_clean_repo(
+        &mut system,
+        "/home/tester/code/repos/github/nhooey/app",
+        "git@github.com:nhooey/app.git\n",
+    );
+    stub_clean_repo(
+        &mut system,
+        "/home/tester/git/github/nhooey/legacy-app",
+        "git@github.com:nhooey/legacy-app.git\n",
+    );
+    // These live under --workspaces-root and legacy `.worktrees/` and have no
+    // git stubs, proving `observe_checkouts` skips them without even running git.
+    system.files.insert(
+        PathBuf::from("/home/tester/code/workspaces/github/nhooey/app/feat/.git"),
+        FakeFile::Dir,
+    );
+    system.files.insert(
+        PathBuf::from("/home/tester/git/github/nhooey/legacy-app.worktrees/wt/.git"),
+        FakeFile::Dir,
+    );
+
+    // Scanning /home/tester/code (parent of both repos and workspaces) must
+    // still skip --workspaces-root.
+    let observed = observe_checkouts(
+        &system,
+        &PathBuf::from("/home/tester/code"),
+        Some(Path::new("/home/tester/code/workspaces")),
+        &[PathBuf::from("/home/tester/git")],
+    )
+    .expect("observe");
+    let paths: Vec<PathBuf> = observed.checkouts.into_iter().map(|c| c.path).collect();
+    assert_eq!(
+        paths,
+        vec![
+            PathBuf::from("/home/tester/code/repos/github/nhooey/app"),
+            PathBuf::from("/home/tester/git/github/nhooey/legacy-app"),
+        ]
     );
 }
 
@@ -296,8 +468,8 @@ fn test_builtin_workspace_trust_adapters_are_idempotent_and_skip_uninstalled() {
         );
 
     let paths = vec![
-        PathBuf::from("/git/github/nhooey/app"),
-        PathBuf::from("/git/github/nhooey/app.worktrees"),
+        PathBuf::from("/home/tester/code/repos/github/nhooey/app"),
+        PathBuf::from("/home/tester/code/workspaces/github/nhooey/app"),
     ];
     let registry = TrustRegistry::default_adapters();
 
@@ -335,8 +507,8 @@ fn test_builtin_workspace_trust_adapters_are_idempotent_and_skip_uninstalled() {
     )
     .expect("utf8");
     assert!(agy.contains("\"theme\": \"dark\""));
-    assert!(agy.contains("/git/github/nhooey/app"));
-    assert!(agy.contains("/git/github/nhooey/app.worktrees"));
+    assert!(agy.contains("/home/tester/code/repos/github/nhooey/app"));
+    assert!(agy.contains("/home/tester/code/workspaces/github/nhooey/app"));
 
     let claude = String::from_utf8(
         system
@@ -350,7 +522,8 @@ fn test_builtin_workspace_trust_adapters_are_idempotent_and_skip_uninstalled() {
     )
     .expect("utf8");
     assert!(claude.contains("\"other\": 1"));
-    assert!(claude.contains("/git/github/nhooey/app"));
+    assert!(claude.contains("/home/tester/code/repos/github/nhooey/app"));
+    assert!(claude.contains("/home/tester/code/workspaces/github/nhooey/app"));
 
     let codex = String::from_utf8(
         system
@@ -364,7 +537,8 @@ fn test_builtin_workspace_trust_adapters_are_idempotent_and_skip_uninstalled() {
     )
     .expect("utf8");
     assert!(codex.contains("model = \"o3\""));
-    assert!(codex.contains("[projects.\"/git/github/nhooey/app\"]"));
+    assert!(codex.contains("[projects.\"/home/tester/code/repos/github/nhooey/app\"]"));
+    assert!(codex.contains("[projects.\"/home/tester/code/workspaces/github/nhooey/app\"]"));
     assert!(codex.contains("trust_level = \"trusted\""));
 
     // Uninstalled harnesses skip cleanly.
@@ -467,4 +641,147 @@ fn test_extensible_trust_registry_with_stub_adapters() {
         registry.reconcile(&mut fs, &paths).expect("second")
     };
     assert_eq!(second[0].status, TrustStatus::AlreadyTrusted);
+}
+
+#[test]
+fn test_planner_relocates_all_four_worktree_layouts_and_local_promotion_and_case_only() {
+    // 1. All 4 worktree layouts on one misplaced repo.
+    let catalog = Catalog {
+        schema_version: 1,
+        repositories: vec![sample_entry("multi")],
+    };
+    let mut obs_multi = sample_observed("/legacy/multi", Some("git@github.com:nhooey/multi.git"));
+    obs_multi.worktrees = vec![
+        PathBuf::from("/legacy/multi.worktrees/sibling-wt"),
+        PathBuf::from("/legacy/multi/.worktrees/in-repo-wt"),
+        PathBuf::from("/legacy/multi/.claude/worktrees/claude-wt"),
+        PathBuf::from("/home/tester/.gemini/antigravity-cli/worktrees/multi/agy-wt"),
+    ];
+    let observed = ObservedCheckouts {
+        canonical_root: PathBuf::from("/home/tester/code/repos"),
+        workspaces_root: Some(PathBuf::from("/home/tester/code/workspaces")),
+        legacy_roots: vec![PathBuf::from("/legacy")],
+        canonical_root_volume: Some(1),
+        checkouts: vec![obs_multi],
+    };
+    let diff_res = diff(&catalog, &observed);
+    let planned = plan(&diff_res, &observed, &PlanOptions::default());
+
+    let move_wt_dests: Vec<PathBuf> = planned
+        .operations
+        .iter()
+        .filter_map(|op| match &op.kind {
+            OpKind::MoveWorktrees { destination, .. } => Some(destination.clone()),
+            _ => None,
+        })
+        .collect();
+    for slug in ["sibling-wt", "in-repo-wt", "claude-wt", "agy-wt"] {
+        assert!(
+            move_wt_dests.contains(&PathBuf::from(format!(
+                "/home/tester/code/workspaces/github.com/nhooey/multi/{slug}"
+            ))),
+            "missing relocated worktree {slug} in {move_wt_dests:?}"
+        );
+    }
+
+    let repair_paths = planned
+        .operations
+        .iter()
+        .find_map(|op| match &op.kind {
+            OpKind::RepairWorktrees { worktree_paths, .. } => Some(worktree_paths.clone()),
+            _ => None,
+        })
+        .expect("repair op");
+    assert_eq!(repair_paths.len(), 4);
+
+    // 2. Promotion from `local/nhooey/proto` -> `github.com/nhooey/proto` relocates `workspaces/local/...`.
+    let mut promoted = sample_entry("proto");
+    promoted.moved_from = vec![RepoId::new("local", "nhooey", "proto")];
+    let mut obs_local = sample_observed("/home/tester/code/repos/local/nhooey/proto", None);
+    obs_local.worktrees = vec![PathBuf::from(
+        "/home/tester/code/workspaces/local/nhooey/proto/wip",
+    )];
+    let obs_promo = ObservedCheckouts {
+        canonical_root: PathBuf::from("/home/tester/code/repos"),
+        workspaces_root: Some(PathBuf::from("/home/tester/code/workspaces")),
+        legacy_roots: vec![],
+        canonical_root_volume: Some(1),
+        checkouts: vec![obs_local],
+    };
+    let promo_plan = plan(
+        &diff(
+            &Catalog {
+                schema_version: 1,
+                repositories: vec![promoted],
+            },
+            &obs_promo,
+        ),
+        &obs_promo,
+        &PlanOptions::default(),
+    );
+    assert!(promo_plan.operations.iter().any(|op| matches!(
+        &op.kind,
+        OpKind::MoveWorktrees { source, destination, .. }
+            if source == Path::new("/home/tester/code/workspaces/local/nhooey/proto")
+                && destination == Path::new("/home/tester/code/workspaces/github.com/nhooey/proto")
+    )));
+
+    // 3. Case-only APFS rename mirrors two-step temp rename in `workspaces/` as well as `repos/`.
+    let case_catalog = Catalog {
+        schema_version: 1,
+        repositories: vec![sample_entry("myrepo")],
+    };
+    let mut obs_case = sample_observed(
+        "/home/tester/code/repos/github.com/nhooey/MyRepo",
+        Some("git@github.com:nhooey/myrepo.git"),
+    );
+    obs_case.worktrees = vec![PathBuf::from(
+        "/home/tester/code/workspaces/github.com/nhooey/MyRepo/feat",
+    )];
+    let obs_case_snap = ObservedCheckouts {
+        canonical_root: PathBuf::from("/home/tester/code/repos"),
+        workspaces_root: Some(PathBuf::from("/home/tester/code/workspaces")),
+        legacy_roots: vec![],
+        canonical_root_volume: Some(1),
+        checkouts: vec![obs_case],
+    };
+    let case_plan = plan(
+        &diff(&case_catalog, &obs_case_snap),
+        &obs_case_snap,
+        &PlanOptions::default(),
+    );
+    assert!(case_plan.operations.iter().any(|op| matches!(
+        &op.kind,
+        OpKind::MoveCheckout {
+            case_only_temp: Some(_),
+            ..
+        }
+    )));
+    assert!(case_plan.operations.iter().any(|op| matches!(
+        &op.kind,
+        OpKind::MoveWorktrees {
+            case_only_temp: Some(_),
+            ..
+        }
+    )));
+
+    // 4. `--only-missing` skips misplaced repos and only plans clone + trust for missing ones.
+    let mixed_catalog = Catalog {
+        schema_version: 1,
+        repositories: vec![sample_entry("multi"), sample_entry("fresh")],
+    };
+    let mixed_diff = diff(&mixed_catalog, &observed);
+    let only_missing_plan = plan(
+        &mixed_diff,
+        &observed,
+        &PlanOptions {
+            only_missing: true,
+            ..PlanOptions::default()
+        },
+    );
+    assert!(only_missing_plan.operations.iter().all(|op| matches!(
+        op.kind,
+        OpKind::Clone { .. } | OpKind::RegisterWorkspaceTrust { .. }
+    )));
+    assert_eq!(only_missing_plan.operations.len(), 2);
 }

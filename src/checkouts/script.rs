@@ -2,7 +2,7 @@
 //!
 //! Emits a standalone bash script supporting `--dry-run` with preflight checks,
 //! ordered `mv` / `git clone` / `git worktree repair` / compatibility symlinks
-//! / `.idea` & `.direnv` quarantine / `core.hooksPath` rewrite / `~/code`
+//! / `.idea` & `.direnv` quarantine / `core.hooksPath` rewrite / views
 //! symlink swap, and post-move verification.
 
 use std::fmt::Write;
@@ -63,10 +63,16 @@ pub fn emit_script(plan: &CheckoutPlan) -> String {
     let _ = writeln!(out, "  local repo=\"$1\"");
     let _ = writeln!(out, "  local git_dir=\"$repo/.git\"");
     let _ = writeln!(out, "  if [[ -f \"$git_dir\" ]]; then");
+    let _ = writeln!(out, "    local raw_gitdir");
     let _ = writeln!(
         out,
-        "    git_dir=\"$(sed -n 's/^gitdir: //p' \"$git_dir\")\""
+        "    raw_gitdir=\"$(sed -n 's/^gitdir: //p' \"$git_dir\")\""
     );
+    let _ = writeln!(out, "    if [[ \"$raw_gitdir\" = /* ]]; then");
+    let _ = writeln!(out, "      git_dir=\"$raw_gitdir\"");
+    let _ = writeln!(out, "    else");
+    let _ = writeln!(out, "      git_dir=\"$repo/$raw_gitdir\"");
+    let _ = writeln!(out, "    fi");
     let _ = writeln!(out, "  fi");
     let locks_list = GIT_LOCK_FILES.join(" ");
     let _ = writeln!(out, "  for marker in {locks_list}; do");
@@ -286,11 +292,16 @@ pub fn emit_script(plan: &CheckoutPlan) -> String {
                     qpath(new_path)
                 );
             }
-            OpKind::RegisterWorkspaceTrust { checkout_path, .. } => {
+            OpKind::RegisterWorkspaceTrust {
+                checkout_path,
+                worktrees_path,
+                ..
+            } => {
                 let _ = writeln!(
                     out,
-                    "# Workspace trust for {} is reconciled by `git-worktree-manager checkouts apply`",
-                    checkout_path.display()
+                    "# Workspace trust for {} and {} is reconciled by `git-worktree-manager checkouts apply`",
+                    checkout_path.display(),
+                    worktrees_path.display(),
                 );
             }
             OpKind::ArchiveCheckout {
@@ -317,6 +328,9 @@ pub fn emit_script(plan: &CheckoutPlan) -> String {
                 link_path,
                 target_path,
             } => {
+                if let Some(parent) = link_path.parent() {
+                    let _ = writeln!(out, "run mkdir -p {}", qpath(parent));
+                }
                 let _ = writeln!(
                     out,
                     "if [[ -d {} && ! -L {} ]]; then run rm -rf {}; fi",
