@@ -1,12 +1,12 @@
 #!/usr/bin/env bats
 # Tests of the Claude Code plugin's two hook scripts and its manifest.
 #
-# Runs against $PLUGIN_ROOT (default: this repository's plugin/) with a stub
+# Runs against $PLUGIN_ROOT (default: this repository's plugins/claude/) with a stub
 # `git-worktree-manager` on PATH over temporary git repositories.
 
 setup() {
   REPO_ROOT=$(cd -- "$BATS_TEST_DIRNAME/../.." && pwd -P)
-  PLUGIN_ROOT=${PLUGIN_ROOT:-"$REPO_ROOT/plugin"}
+  PLUGIN_ROOT=${PLUGIN_ROOT:-"$REPO_ROOT/plugins/claude"}
 
   T=$(mktemp -d "${TMPDIR:-/tmp}/gwm-hooks-test.XXXXXX")
   T=$(cd -P -- "$T" && pwd -P)
