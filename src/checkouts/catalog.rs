@@ -152,6 +152,12 @@ pub struct CatalogEntry {
     pub id: RepoId,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub initiative: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_visibility"
+    )]
+    pub intended_visibility: Option<Visibility>,
     pub moved_from: Vec<RepoId>,
     pub provenance: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -231,6 +237,14 @@ impl Catalog {
             validate_taxonomy_list(&entry.id, "domain", &entry.domain, is_taxonomy_domain)?;
             validate_taxonomy_list(&entry.id, "initiative", &entry.initiative, is_taxonomy_slug)?;
             validate_taxonomy_list(&entry.id, "stack", &entry.stack, is_taxonomy_slug)?;
+            if entry.visibility == Some(Visibility::Public)
+                && entry.intended_visibility == Some(Visibility::Private)
+            {
+                return Err(Failure::unreadable(format!(
+                    "catalog entry {} cannot have visibility \"public\" with intended_visibility \"private\"",
+                    entry.id
+                )));
+            }
             for prior in &entry.moved_from {
                 validate_repo_id(prior, "moved_from")?;
             }
@@ -261,6 +275,7 @@ impl Catalog {
                     repo: entry.id.repo.clone(),
                 },
                 initiative: sorted_unique(&entry.initiative),
+                intended_visibility: entry.intended_visibility,
                 moved_from: dedup_preserving_order(
                     entry
                         .moved_from
@@ -573,6 +588,7 @@ mod tests {
                     fork: false,
                     id: RepoId::new("GitHub", "nhooey", "b"),
                     initiative: vec![],
+                    intended_visibility: None,
                     moved_from: vec![],
                     provenance: vec!["github/repos.nix".to_owned()],
                     role: None,
@@ -590,6 +606,7 @@ mod tests {
                     fork: false,
                     id: RepoId::new("github", "nhooey", "a"),
                     initiative: vec![],
+                    intended_visibility: None,
                     moved_from: vec![],
                     provenance: vec!["github/repos.nix".to_owned()],
                     role: None,
@@ -700,5 +717,38 @@ mod tests {
         dup.repositories[0].domain = vec!["nix/builders".to_owned(), "nix/builders".to_owned()];
         let err = dup.validate().expect_err("duplicate domain must fail");
         assert!(err.detail.contains("duplicate domain"), "{}", err.detail);
+
+        // Staged private -> public intended_visibility is valid, while public -> private is rejected.
+        let mut staged = Catalog::parse(include_bytes!(
+            "../../tests/fixtures/catalog/without-taxonomy.json"
+        ))
+        .expect("baseline");
+        staged.repositories[0].visibility = Some(Visibility::Private);
+        staged.repositories[0].intended_visibility = Some(Visibility::Public);
+        staged
+            .validate()
+            .expect("staged private repo must be valid");
+        let reparsed = Catalog::parse(
+            staged
+                .to_canonical_json()
+                .expect("canonical json")
+                .as_bytes(),
+        )
+        .expect("reparse staged");
+        assert_eq!(
+            reparsed.repositories[0].intended_visibility,
+            Some(Visibility::Public)
+        );
+
+        staged.repositories[0].visibility = Some(Visibility::Public);
+        staged.repositories[0].intended_visibility = Some(Visibility::Private);
+        let conflict = staged
+            .validate()
+            .expect_err("public visibility with private intended_visibility must fail");
+        assert!(
+            conflict.detail.contains("intended_visibility"),
+            "{}",
+            conflict.detail
+        );
     }
 }
