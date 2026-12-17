@@ -334,6 +334,7 @@ mod tests {
             fork: false,
             id: RepoId::new("github.com", "nhooey", repo),
             initiative: vec![],
+            intended_visibility: None,
             moved_from: vec![],
             provenance: vec!["github/repos.nix".to_owned()],
             role: None,
