@@ -82,6 +82,60 @@ impl fmt::Display for CheckoutPolicy {
     }
 }
 
+/// Repository visibility level in the multi-forge catalog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Visibility {
+    Public,
+    Private,
+    Internal,
+}
+
+impl fmt::Display for Visibility {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Public => f.write_str("public"),
+            Self::Private => f.write_str("private"),
+            Self::Internal => f.write_str("internal"),
+        }
+    }
+}
+
+/// Repository role classification in the multi-forge catalog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TaxonomyRole {
+    Cli,
+    Config,
+    Experiment,
+    Extension,
+    Library,
+    Plugin,
+    SkillPack,
+}
+
+impl fmt::Display for TaxonomyRole {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cli => f.write_str("cli"),
+            Self::Config => f.write_str("config"),
+            Self::Experiment => f.write_str("experiment"),
+            Self::Extension => f.write_str("extension"),
+            Self::Library => f.write_str("library"),
+            Self::Plugin => f.write_str("plugin"),
+            Self::SkillPack => f.write_str("skill-pack"),
+        }
+    }
+}
+
+/// Rejects explicit JSON `null` for `visibility` (absent fields default to `None`).
+fn deserialize_optional_visibility<'de, D>(deserializer: D) -> Result<Option<Visibility>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Visibility::deserialize(deserializer).map(Some)
+}
+
 /// One repository entry in the canonical multi-forge catalog.
 ///
 /// Field order is alphabetical so `serde_json` emits canonical key order.
@@ -92,12 +146,26 @@ pub struct CatalogEntry {
     pub checkout_policy: CheckoutPolicy,
     pub clone_url: String,
     pub default_branch: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub domain: Vec<String>,
     pub fork: bool,
     pub id: RepoId,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub initiative: Vec<String>,
     pub moved_from: Vec<RepoId>,
     pub provenance: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<TaxonomyRole>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stack: Vec<String>,
     pub topics: Vec<String>,
     pub upstream: Option<RepoId>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_visibility"
+    )]
+    pub visibility: Option<Visibility>,
 }
 
 /// Top-level multi-forge catalog document.
@@ -160,6 +228,9 @@ impl Catalog {
                     entry.id
                 )));
             }
+            validate_taxonomy_list(&entry.id, "domain", &entry.domain, is_taxonomy_domain)?;
+            validate_taxonomy_list(&entry.id, "initiative", &entry.initiative, is_taxonomy_slug)?;
+            validate_taxonomy_list(&entry.id, "stack", &entry.stack, is_taxonomy_slug)?;
             for prior in &entry.moved_from {
                 validate_repo_id(prior, "moved_from")?;
             }
@@ -182,12 +253,14 @@ impl Catalog {
                 checkout_policy: entry.checkout_policy,
                 clone_url: entry.clone_url.clone(),
                 default_branch: entry.default_branch.clone(),
+                domain: sorted_unique(&entry.domain),
                 fork: entry.fork,
                 id: RepoId {
                     forge: entry.id.forge.to_ascii_lowercase(),
                     owner: entry.id.owner.clone(),
                     repo: entry.id.repo.clone(),
                 },
+                initiative: sorted_unique(&entry.initiative),
                 moved_from: dedup_preserving_order(
                     entry
                         .moved_from
@@ -200,6 +273,8 @@ impl Catalog {
                         .collect(),
                 ),
                 provenance: dedup_preserving_order(entry.provenance.clone()),
+                role: entry.role,
+                stack: sorted_unique(&entry.stack),
                 topics: entry
                     .topics
                     .iter()
@@ -212,6 +287,7 @@ impl Catalog {
                     owner: up.owner.clone(),
                     repo: up.repo.clone(),
                 }),
+                visibility: entry.visibility,
             })
             .collect();
         repositories.sort_by(|a, b| a.id.cmp(&b.id));
@@ -256,6 +332,51 @@ fn validate_repo_id(id: &RepoId, field: &str) -> Result<(), Failure> {
         )));
     }
     Ok(())
+}
+
+fn is_taxonomy_slug(value: &str) -> bool {
+    !value.is_empty()
+        && value.split('-').all(|seg| {
+            !seg.is_empty()
+                && seg
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+}
+
+fn is_taxonomy_domain(value: &str) -> bool {
+    !value.is_empty() && value.split('/').all(is_taxonomy_slug)
+}
+
+fn validate_taxonomy_list(
+    id: &RepoId,
+    field: &str,
+    items: &[String],
+    valid: fn(&str) -> bool,
+) -> Result<(), Failure> {
+    let mut seen = BTreeSet::new();
+    for item in items {
+        if !valid(item) {
+            return Err(Failure::unreadable(format!(
+                "catalog entry {id} has invalid {field} value '{item}'"
+            )));
+        }
+        if !seen.insert(item.as_str()) {
+            return Err(Failure::unreadable(format!(
+                "catalog entry {id} has duplicate {field} value '{item}'"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn sorted_unique(items: &[String]) -> Vec<String> {
+    items
+        .iter()
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 fn dedup_preserving_order<T: Eq + Clone>(items: Vec<T>) -> Vec<T> {
@@ -448,24 +569,34 @@ mod tests {
                     checkout_policy: CheckoutPolicy::Present,
                     clone_url: "git@github.com:nhooey/b.git".to_owned(),
                     default_branch: "main".to_owned(),
+                    domain: vec![],
                     fork: false,
                     id: RepoId::new("GitHub", "nhooey", "b"),
+                    initiative: vec![],
                     moved_from: vec![],
                     provenance: vec!["github/repos.nix".to_owned()],
+                    role: None,
+                    stack: vec![],
                     topics: vec!["Rust".to_owned(), "cli".to_owned(), "rust".to_owned()],
                     upstream: None,
+                    visibility: None,
                 },
                 CatalogEntry {
                     archived: false,
                     checkout_policy: CheckoutPolicy::Present,
                     clone_url: "git@github.com:nhooey/a.git".to_owned(),
                     default_branch: "main".to_owned(),
+                    domain: vec![],
                     fork: false,
                     id: RepoId::new("github", "nhooey", "a"),
+                    initiative: vec![],
                     moved_from: vec![],
                     provenance: vec!["github/repos.nix".to_owned()],
+                    role: None,
+                    stack: vec![],
                     topics: vec!["nix".to_owned()],
                     upstream: None,
+                    visibility: None,
                 },
             ],
         };
@@ -477,5 +608,97 @@ mod tests {
             first.to_canonical_json().expect("first"),
             second.to_canonical_json().expect("second")
         );
+    }
+
+    #[test]
+    fn test_catalog_parses_optional_taxonomy_and_visibility_fields() {
+        let with_taxonomy = Catalog::parse(include_bytes!(
+            "../../tests/fixtures/catalog/with-taxonomy.json"
+        ))
+        .expect("catalog with taxonomy fields");
+        assert_eq!(with_taxonomy.repositories.len(), 3);
+
+        let cli = &with_taxonomy.repositories[0];
+        assert_eq!(cli.visibility, Some(Visibility::Public));
+        assert_eq!(cli.role, Some(TaxonomyRole::Cli));
+        assert_eq!(cli.stack, vec!["nix-flake", "rust"]);
+        assert_eq!(cli.domain, vec!["devtools/git", "nix/builders"]);
+        assert_eq!(cli.initiative, vec!["workspace-hygiene"]);
+
+        let skills = &with_taxonomy.repositories[1];
+        assert_eq!(skills.visibility, Some(Visibility::Private));
+        assert_eq!(skills.role, Some(TaxonomyRole::SkillPack));
+        assert_eq!(skills.stack, vec!["markdown"]);
+        assert_eq!(skills.domain, vec!["agents"]);
+        assert!(skills.initiative.is_empty());
+
+        let internal = &with_taxonomy.repositories[2];
+        assert_eq!(internal.visibility, Some(Visibility::Internal));
+        assert_eq!(internal.role, None);
+        assert!(internal.stack.is_empty());
+        assert!(internal.domain.is_empty());
+        assert!(internal.initiative.is_empty());
+
+        // Round-trip through canonical JSON preserves taxonomy and visibility fields.
+        let canonical = with_taxonomy.to_canonical_json().expect("canonical json");
+        let reparsed = Catalog::parse(canonical.as_bytes()).expect("reparse canonical");
+        assert_eq!(reparsed, with_taxonomy.canonicalize());
+    }
+
+    #[test]
+    fn test_catalog_parses_without_optional_taxonomy_fields() {
+        let without = Catalog::parse(include_bytes!(
+            "../../tests/fixtures/catalog/without-taxonomy.json"
+        ))
+        .expect("catalog without optional taxonomy fields");
+        assert_eq!(without.repositories.len(), 1);
+        let entry = &without.repositories[0];
+        assert_eq!(entry.visibility, None);
+        assert_eq!(entry.role, None);
+        assert!(entry.stack.is_empty());
+        assert!(entry.domain.is_empty());
+        assert!(entry.initiative.is_empty());
+    }
+
+    #[test]
+    fn test_catalog_rejects_unknown_fields_and_invalid_taxonomy_values() {
+        let unknown = Catalog::parse(include_bytes!(
+            "../../tests/fixtures/catalog/unknown-field.json"
+        ))
+        .expect_err("unknown field must be rejected");
+        assert!(
+            unknown.detail.contains("unexpected_garbage"),
+            "unexpected error: {}",
+            unknown.detail
+        );
+
+        let null_vis = Catalog::parse(include_bytes!(
+            "../../tests/fixtures/catalog/null-visibility.json"
+        ))
+        .expect_err("null visibility must be rejected");
+        assert!(
+            null_vis.detail.contains("invalid catalog JSON"),
+            "unexpected error: {}",
+            null_vis.detail
+        );
+
+        let bad_slug = Catalog::parse(include_bytes!(
+            "../../tests/fixtures/catalog/invalid-taxonomy-slug.json"
+        ))
+        .expect_err("invalid taxonomy slug must be rejected");
+        assert!(
+            bad_slug.detail.contains("invalid stack value"),
+            "unexpected error: {}",
+            bad_slug.detail
+        );
+
+        // Duplicate taxonomy entries violate schema uniqueItems.
+        let mut dup = Catalog::parse(include_bytes!(
+            "../../tests/fixtures/catalog/without-taxonomy.json"
+        ))
+        .expect("baseline");
+        dup.repositories[0].domain = vec!["nix/builders".to_owned(), "nix/builders".to_owned()];
+        let err = dup.validate().expect_err("duplicate domain must fail");
+        assert!(err.detail.contains("duplicate domain"), "{}", err.detail);
     }
 }

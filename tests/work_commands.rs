@@ -5,11 +5,12 @@
 mod sandbox;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use git_worktree_manager::names::{self, EVENTS_FILE};
 use sandbox::{Sandbox, exists, join, real};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn state_dir(s: &Sandbox, repo: &str) -> std::path::PathBuf {
     let common = s.git(
@@ -586,22 +587,32 @@ fn test_new_decouples_workspace_from_branch_allocates_in_workspaces_root_and_reg
     let repos_root = join(&home, "code/repos");
     let workspaces_root = join(&home, "code/workspaces");
 
-    // Set up harness configs so per-workspace trust registration is verified.
-    fs::create_dir_all(join(&home, ".gemini/antigravity-cli")).expect("agy dir");
-    fs::write(
-        join(&home, ".gemini/antigravity-cli/settings.json"),
-        r#"{"trustedWorkspaces":[]}"#,
-    )
-    .expect("agy settings");
-    fs::write(join(&home, ".claude.json"), r#"{"projects":{}}"#).expect("claude settings");
-    fs::create_dir_all(join(&home, ".codex")).expect("codex dir");
-    fs::write(join(&home, ".codex/config.toml"), "").expect("codex settings");
-
     // Place a cloned repo under ~/code/repos/<fqdn>/<ns>/<repo>.
     let seed = s.cloned();
     let repo = join(&repos_root, "github.com/nhooey/app");
     fs::create_dir_all(Path::new(&repo).parent().expect("parent")).expect("repos parent");
     fs::rename(&seed, &repo).expect("move repo into code/repos");
+    let repo_real = real(&repo);
+
+    // Pre-trust the parent repository checkout in Antigravity so linked
+    // worktrees created by `new` inherit trust across installed harnesses.
+    fs::create_dir_all(join(&home, ".gemini/antigravity-cli")).expect("agy dir");
+    fs::write(
+        join(&home, ".gemini/antigravity-cli/settings.json"),
+        serde_json::to_string(&json!({
+            "theme": "dark",
+            "trustedWorkspaces": [repo_real]
+        }))
+        .expect("agy json"),
+    )
+    .expect("agy settings");
+    fs::write(
+        join(&home, ".claude.json"),
+        r#"{"numStartups":3,"projects":{}}"#,
+    )
+    .expect("claude settings");
+    fs::create_dir_all(join(&home, ".codex")).expect("codex dir");
+    fs::write(join(&home, ".codex/config.toml"), "").expect("codex settings");
 
     // 1. Neutral fallback (no repos_root/workspaces_root configured):
     //    `--branch feat/neutral-check` creates sibling `<repo>.worktrees/feat--neutral-check`.
@@ -700,4 +711,244 @@ fn test_new_decouples_workspace_from_branch_allocates_in_workspaces_root_and_reg
         );
         assert_ne!(rejected.code, 0, "bad slug {bad:?} should be rejected");
     }
+}
+
+#[test]
+fn test_new_never_auto_trusts_untrusted_parent_and_noop_when_claude_json_missing() {
+    let s = Sandbox::new();
+    let home = s.var("HOME");
+    let repos_root = join(&home, "code/repos");
+    let workspaces_root = join(&home, "code/workspaces");
+
+    // Place an untrusted repository checkout (e.g. a fork or third-party clone)
+    // alongside a separate trusted repository.
+    let seed = s.cloned();
+    let fork_repo = join(&repos_root, "github.com/example-org/third-party-fork");
+    fs::create_dir_all(Path::new(&fork_repo).parent().expect("parent")).expect("repos parent");
+    fs::rename(&seed, &fork_repo).expect("move fork repo");
+
+    let other_trusted = join(&repos_root, "github.com/example-org/trusted-owned");
+    fs::create_dir_all(join(&home, ".gemini/antigravity-cli")).expect("agy dir");
+    let agy_path = join(&home, ".gemini/antigravity-cli/settings.json");
+    let claude_path = join(&home, ".claude.json");
+    let codex_path = join(&home, ".codex/config.toml");
+    fs::create_dir_all(join(&home, ".codex")).expect("codex dir");
+
+    let initial_agy = serde_json::to_string_pretty(&json!({
+        "theme": "dark",
+        "trustedWorkspaces": [other_trusted]
+    }))
+    .expect("agy json");
+    let initial_claude = serde_json::to_string_pretty(&json!({
+        "numStartups": 5,
+        "projects": {
+            other_trusted.clone(): { "hasTrustDialogAccepted": true }
+        }
+    }))
+    .expect("claude json");
+    let initial_codex = format!("[projects.\"{other_trusted}\"]\ntrust_level = \"trusted\"\n");
+
+    fs::write(&agy_path, &initial_agy).expect("write agy");
+    fs::write(&claude_path, &initial_claude).expect("write claude");
+    fs::write(&codex_path, &initial_codex).expect("write codex");
+
+    // Creating a linked worktree from an untrusted parent succeeds, but must
+    // NOT register the worktree in any harness config.
+    let ran = s.run(
+        &[
+            "new",
+            "--branch",
+            "feat/fork-fix",
+            "--repos-root",
+            &repos_root,
+            "--workspaces-root",
+            &workspaces_root,
+            "--who",
+            "alice",
+        ],
+        Some(&fork_repo),
+        &[],
+    );
+    assert_eq!(ran.code, 0, "{}{}", ran.stderr, ran.stdout);
+    let fork_wt = ran.stdout.trim();
+    assert!(exists(fork_wt));
+    assert_eq!(sandbox::read(&agy_path), initial_agy);
+    assert_eq!(sandbox::read(&claude_path), initial_claude);
+    assert_eq!(sandbox::read(&codex_path), initial_codex);
+
+    // Even when a parent IS trusted in Antigravity, missing `~/.claude.json`
+    // (with `~/.claude/` directory present) must stay a strict no-op.
+    fs::remove_file(&claude_path).expect("remove claude.json");
+    fs::create_dir_all(join(&home, ".claude")).expect("create .claude dir");
+    let fork_real = real(&fork_repo);
+    fs::write(
+        &agy_path,
+        serde_json::to_string_pretty(&json!({
+            "trustedWorkspaces": [fork_real]
+        }))
+        .expect("agy json"),
+    )
+    .expect("trust fork explicitly in agy");
+
+    let second = s.run(
+        &[
+            "new",
+            "--branch",
+            "feat/no-claude-json",
+            "--repos-root",
+            &repos_root,
+            "--workspaces-root",
+            &workspaces_root,
+            "--who",
+            "alice",
+        ],
+        Some(&fork_repo),
+        &[],
+    );
+    assert_eq!(second.code, 0, "{}{}", second.stderr, second.stdout);
+    let second_wt = second.stdout.trim();
+    assert!(sandbox::read(&agy_path).contains(second_wt));
+    assert!(
+        !exists(&claude_path),
+        "must not synthesize missing .claude.json"
+    );
+}
+
+#[test]
+fn test_sweep_prunes_deleted_worktree_trust_entries_preserving_parent_and_dry_run() {
+    let s = Sandbox::new();
+    let home = s.var("HOME");
+    let repos_root = join(&home, "code/repos");
+    let workspaces_root = join(&home, "code/workspaces");
+
+    let seed = s.cloned();
+    let repo = join(&repos_root, "github.com/example-org/app");
+    fs::create_dir_all(Path::new(&repo).parent().expect("parent")).expect("repos parent");
+    fs::rename(&seed, &repo).expect("move repo");
+    let repo_real = real(&repo);
+
+    // Allow immediate sweeping of unlocked landed worktrees in this test repo.
+    s.git(&repo, &["config", "worktreeManager.idle", "0s"]);
+
+    let agy_path = join(&home, ".gemini/antigravity-cli/settings.json");
+    let claude_path = join(&home, ".claude.json");
+    let codex_path = join(&home, ".codex/config.toml");
+    fs::create_dir_all(join(&home, ".gemini/antigravity-cli")).expect("agy dir");
+    fs::create_dir_all(join(&home, ".codex")).expect("codex dir");
+
+    fs::write(
+        &agy_path,
+        serde_json::to_string_pretty(&json!({
+            "theme": "dark",
+            "trustedWorkspaces": [repo_real.clone()]
+        }))
+        .expect("agy json"),
+    )
+    .expect("write agy");
+    fs::write(
+        &claude_path,
+        serde_json::to_string_pretty(&json!({
+            "numStartups": 7,
+            "projects": {
+                repo_real.clone(): {
+                    "allowedTools": ["Read"],
+                    "hasTrustDialogAccepted": true
+                }
+            }
+        }))
+        .expect("claude json"),
+    )
+    .expect("write claude");
+    fs::set_permissions(&claude_path, fs::Permissions::from_mode(0o600)).expect("chmod 600");
+    fs::write(
+        &codex_path,
+        format!("model = \"o3\"\n\n[projects.\"{repo_real}\"]\ntrust_level = \"trusted\"\n"),
+    )
+    .expect("write codex");
+
+    // Create two worktrees from the trusted parent: one to sweep, one kept locked.
+    let landed = s.run(
+        &[
+            "new",
+            "--branch",
+            "feat/landed-work",
+            "--repos-root",
+            &repos_root,
+            "--workspaces-root",
+            &workspaces_root,
+            "--who",
+            "alice",
+        ],
+        Some(&repo),
+        &[],
+    );
+    assert_eq!(landed.code, 0, "{}{}", landed.stderr, landed.stdout);
+    let landed_wt = landed.stdout.trim().to_owned();
+
+    let active = s.run(
+        &[
+            "new",
+            "--branch",
+            "feat/active-work",
+            "--repos-root",
+            &repos_root,
+            "--workspaces-root",
+            &workspaces_root,
+            "--who",
+            "alice",
+        ],
+        Some(&repo),
+        &[],
+    );
+    assert_eq!(active.code, 0, "{}{}", active.stderr, active.stdout);
+    let active_wt = active.stdout.trim().to_owned();
+
+    // Release the landed worktree's lock so `sweep` removes it (its HEAD equals origin/main).
+    let rel = s.run(&["release", "--worktree", &landed_wt], Some(&repo), &[]);
+    assert_eq!(rel.code, 0, "{}{}", rel.stderr, rel.stdout);
+
+    // 1. `sweep --dry-run` must NOT prune any trust entries.
+    let dry = s.run(&["sweep", "--dry-run"], Some(&repo), &[]);
+    assert_eq!(dry.code, 0, "{}{}", dry.stderr, dry.stdout);
+    assert!(exists(&landed_wt));
+    assert!(sandbox::read(&agy_path).contains(&landed_wt));
+    assert!(sandbox::read(&claude_path).contains(&landed_wt));
+    assert!(sandbox::read(&codex_path).contains(&landed_wt));
+
+    // 2. Real `sweep` deletes `landed_wt` and prunes ONLY its exact trust entries.
+    let swept = s.run(&["sweep"], Some(&repo), &[]);
+    assert_eq!(swept.code, 0, "{}{}", swept.stderr, swept.stdout);
+    assert!(!exists(&landed_wt), "landed worktree should be removed");
+    assert!(exists(&active_wt), "locked worktree must remain");
+
+    let agy_after: Value = serde_json::from_str(&sandbox::read(&agy_path)).expect("agy json");
+    assert_eq!(agy_after["theme"], "dark");
+    assert_eq!(
+        agy_after["trustedWorkspaces"],
+        json!([repo_real, active_wt])
+    );
+
+    let claude_after: Value =
+        serde_json::from_str(&sandbox::read(&claude_path)).expect("claude json");
+    assert_eq!(claude_after["numStartups"], 7);
+    let projects = claude_after["projects"].as_object().expect("projects");
+    assert!(!projects.contains_key(&landed_wt));
+    assert_eq!(projects[&repo_real]["hasTrustDialogAccepted"], true);
+    assert_eq!(projects[&repo_real]["allowedTools"], json!(["Read"]));
+    assert_eq!(projects[&active_wt]["hasTrustDialogAccepted"], true);
+    let claude_mode = fs::metadata(&claude_path)
+        .expect("claude meta")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(
+        claude_mode, 0o600,
+        ".claude.json mode must be preserved across atomic writes"
+    );
+
+    let codex_after = sandbox::read(&codex_path);
+    assert!(codex_after.contains("model = \"o3\""));
+    assert!(codex_after.contains(&format!("[projects.\"{repo_real}\"]")));
+    assert!(codex_after.contains(&format!("[projects.\"{active_wt}\"]")));
+    assert!(!codex_after.contains(&format!("[projects.\"{landed_wt}\"]")));
 }

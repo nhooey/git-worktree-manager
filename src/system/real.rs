@@ -142,11 +142,15 @@ fn make_parent(path: &Path) -> Result<(), Failure> {
 }
 
 /// Atomically writes `bytes` to `path` via a sibling temporary file and
-/// `fs::rename`, applying `mode` before the rename when given. Non-regular
-/// existing targets (such as FIFOs) are written directly so they are not
-/// replaced.
+/// `fs::rename`, applying `mode` before the rename when given (or preserving
+/// an existing regular file's mode). Non-regular existing targets (such as
+/// FIFOs) are written directly so they are not replaced.
 fn write_file_atomic(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<(), Failure> {
     make_parent(path)?;
+    let existing_regular_mode = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => Some(meta.mode() & 0o777),
+        _ => None,
+    };
     if let Ok(meta) = fs::metadata(path)
         && !meta.is_file()
     {
@@ -191,9 +195,10 @@ fn write_file_atomic(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<(),
             path.display()
         ))
     })?;
+    let target_mode = mode.or(existing_regular_mode);
     let finish = (|| -> io::Result<()> {
         file.write_all(bytes)?;
-        if let Some(bits) = mode {
+        if let Some(bits) = target_mode {
             file.set_permissions(fs::Permissions::from_mode(bits))?;
         }
         drop(file);

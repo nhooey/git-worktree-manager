@@ -262,12 +262,17 @@ pub fn run(args_in: &Args, system: &mut impl System) -> Result<Status, Failure> 
     }
     let worktree = system.real_path(&dir).unwrap_or(dir);
 
-    // Register per-workspace trust for installed harnesses (Claude Code, Codex,
-    // Antigravity) on this specific created workspace path only.
+    // Propagate per-workspace trust to installed harnesses for this exact
+    // linked worktree only when the parent repository checkout is already
+    // trusted, never auto-trusting forks or untrusted repositories.
+    let mut parent_paths = vec![resolved_checkout.clone()];
+    if facts.path != resolved_checkout {
+        parent_paths.push(facts.path.clone());
+    }
     let trust_registry = TrustRegistry::default_adapters();
     let trust_res = {
         let mut fs = SystemTrustFs::new(system);
-        trust_registry.reconcile(&mut fs, std::slice::from_ref(&worktree))
+        trust_registry.register_if_parent_trusted(&mut fs, &parent_paths, &worktree)
     };
     if let Err(error) = trust_res {
         system.warn(&format!(
