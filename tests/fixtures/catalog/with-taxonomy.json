@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "repositories": [
+    {
+      "archived": false,
+      "checkout_policy": "present",
+      "clone_url": "git@github.com:example-org/example-cli.git",
+      "default_branch": "main",
+      "domain": ["devtools/git", "nix/builders"],
+      "fork": false,
+      "id": {
+        "forge": "github.com",
+        "owner": "example-org",
+        "repo": "example-cli"
+      },
+      "initiative": ["workspace-hygiene"],
+      "moved_from": [],
+      "provenance": ["catalog.nix"],
+      "role": "cli",
+      "stack": ["nix-flake", "rust"],
+      "topics": ["git", "rust"],
+      "upstream": null,
+      "visibility": "public"
+    },
+    {
+      "archived": false,
+      "checkout_policy": "optional",
+      "clone_url": "git@github.com:example-org/example-skills.git",
+      "default_branch": "main",
+      "domain": ["agents"],
+      "fork": false,
+      "id": {
+        "forge": "github.com",
+        "owner": "example-org",
+        "repo": "example-skills"
+      },
+      "initiative": [],
+      "moved_from": [],
+      "provenance": ["catalog.nix"],
+      "role": "skill-pack",
+      "stack": ["markdown"],
+      "topics": [],
+      "upstream": null,
+      "visibility": "private"
+    },
+    {
+      "archived": false,
+      "checkout_policy": "optional",
+      "clone_url": "git@codeberg.org:example-org/example-internal.git",
+      "default_branch": "main",
+      "fork": true,
+      "id": {
+        "forge": "codeberg.org",
+        "owner": "example-org",
+        "repo": "example-internal"
+      },
+      "moved_from": [],
+      "provenance": ["overlay.json"],
+      "role": null,
+      "topics": [],
+      "upstream": {
+        "forge": "codeberg.org",
+        "owner": "upstream-org",
+        "repo": "example-internal"
+      },
+      "visibility": "internal"
+    }
+  ]
+}

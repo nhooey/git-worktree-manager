@@ -13,6 +13,7 @@ use super::steps::{self, Step};
 use super::{Planned, build_output, rescues};
 use crate::archive;
 use crate::backup;
+use crate::checkouts::trust::{SystemTrustFs, TrustRegistry};
 use crate::model::Oid;
 use crate::model::event::{Event, EventKind};
 use crate::model::facts::{RefFacts, RepositoryFacts};
@@ -72,6 +73,7 @@ pub fn carry_out(system: &mut impl System, acting: &Acting<'_>) -> Outcomes {
                 Some((path, perform(system, acting, step, &fresh)))
             })
             .collect();
+    prune_workspace_trust(system, acting, &worktrees);
     let branches: BTreeMap<String, Outcome> = steps::branch_steps(plan, &verified, &worktrees)
         .iter()
         .filter_map(|step| {
@@ -99,6 +101,60 @@ pub fn carry_out(system: &mut impl System, acting: &Acting<'_>) -> Outcomes {
         compares: backup.into_iter().chain(rescue_compares).collect(),
         rescues: rescued,
         build_output,
+    }
+}
+
+/// Prunes stale workspace trust entries for linked worktrees removed or pruned
+/// by this run, never touching the parent repository checkout.
+fn prune_workspace_trust(
+    system: &mut impl System,
+    acting: &Acting<'_>,
+    worktrees: &BTreeMap<PathBuf, Outcome>,
+) {
+    let mut protected = BTreeSet::new();
+    protected.insert(acting.planned.facts.path.clone());
+    if let Ok(real) = system.real_path(&acting.planned.facts.path) {
+        protected.insert(real);
+    }
+    for wt in &acting.planned.facts.worktrees {
+        if wt.main {
+            protected.insert(wt.path.clone());
+            if let Ok(real) = system.real_path(&wt.path) {
+                protected.insert(real);
+            }
+        }
+    }
+
+    let mut to_prune = Vec::new();
+    for (path, outcome) in worktrees {
+        if outcome.kind != OutcomeKind::Done {
+            continue;
+        }
+        if !protected.contains(path) && !to_prune.contains(path) {
+            to_prune.push(path.clone());
+        }
+        if let Ok(real) = system.real_path(path)
+            && !protected.contains(&real)
+            && !to_prune.contains(&real)
+        {
+            to_prune.push(real);
+        }
+    }
+
+    if to_prune.is_empty() {
+        return;
+    }
+
+    let trust_registry = TrustRegistry::default_adapters();
+    let prune_res = {
+        let mut fs = SystemTrustFs::new(system);
+        trust_registry.prune(&mut fs, &to_prune)
+    };
+    if let Err(error) = prune_res {
+        system.warn(&format!(
+            "warning: failed to prune workspace trust entries: {}",
+            error.detail
+        ));
     }
 }
 

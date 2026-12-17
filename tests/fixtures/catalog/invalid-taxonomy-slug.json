@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "repositories": [
+    {
+      "archived": false,
+      "checkout_policy": "present",
+      "clone_url": "git@github.com:example-org/bad-slug.git",
+      "default_branch": "main",
+      "fork": false,
+      "id": {
+        "forge": "github.com",
+        "owner": "example-org",
+        "repo": "bad-slug"
+      },
+      "moved_from": [],
+      "provenance": ["catalog.nix"],
+      "stack": ["Not_A_Slug"],
+      "topics": [],
+      "upstream": null
+    }
+  ]
+}

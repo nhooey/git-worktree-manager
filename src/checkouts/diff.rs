@@ -330,12 +330,17 @@ mod tests {
             checkout_policy: CheckoutPolicy::Present,
             clone_url: format!("git@github.com:nhooey/{repo}.git"),
             default_branch: "main".to_owned(),
+            domain: vec![],
             fork: false,
             id: RepoId::new("github.com", "nhooey", repo),
+            initiative: vec![],
             moved_from: vec![],
             provenance: vec!["github/repos.nix".to_owned()],
+            role: None,
+            stack: vec![],
             topics: vec![],
             upstream: None,
+            visibility: None,
         }
     }
 

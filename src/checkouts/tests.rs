@@ -29,12 +29,17 @@ fn sample_entry(repo: &str) -> CatalogEntry {
         checkout_policy: CheckoutPolicy::Present,
         clone_url: format!("git@github.com:nhooey/{repo}.git"),
         default_branch: "main".to_owned(),
+        domain: vec![],
         fork: false,
         id: RepoId::new("github.com", "nhooey", repo),
+        initiative: vec![],
         moved_from: vec![],
         provenance: vec!["github/repos.nix".to_owned()],
+        role: None,
+        stack: vec![],
         topics: vec![],
         upstream: None,
+        visibility: None,
     }
 }
 
@@ -555,9 +560,265 @@ fn test_builtin_workspace_trust_adapters_are_idempotent_and_skip_uninstalled() {
     assert!(empty_home.acts.is_empty());
 
     // Sanity-check individual adapter names.
-    assert_eq!(AntigravityTrustAdapter.name(), "antigravity");
-    assert_eq!(ClaudeCodeTrustAdapter.name(), "claude-code");
-    assert_eq!(CodexTrustAdapter.name(), "codex");
+    assert_eq!(AntigravityTrustAdapter::new().name(), "antigravity");
+    assert_eq!(ClaudeCodeTrustAdapter::new().name(), "claude-code");
+    assert_eq!(CodexTrustAdapter::new().name(), "codex");
+}
+
+#[test]
+fn test_register_if_parent_trusted_gates_on_parent_and_preserves_claude_state() {
+    let parent = PathBuf::from("/home/tester/code/repos/github.com/example-org/app");
+    let worktree =
+        PathBuf::from("/home/tester/code/workspaces/github.com/example-org/app/feat--trust");
+    let fork_parent = PathBuf::from("/home/tester/code/repos/github.com/example-org/some-fork");
+    let fork_wt =
+        PathBuf::from("/home/tester/code/workspaces/github.com/example-org/some-fork/feat--x");
+
+    let mut system = fake_system()
+        .with_file(
+            "/home/tester/.gemini/antigravity-cli/settings.json",
+            br#"{"theme":"dark","trustedWorkspaces":["/home/tester/code/repos/github.com/example-org/app"]}"#,
+        )
+        .with_file(
+            "/home/tester/.claude.json",
+            br#"{"numStartups":9,"projects":{"/home/tester/code/repos/github.com/example-org/some-fork":{"hasTrustDialogAccepted":false},"\/home\/tester\/code\/workspaces\/github.com\/example-org\/app\/feat--trust":{"allowedTools":["Read"],"hasTrustDialogAccepted":false}}}"#,
+        )
+        .with_file(
+            "/home/tester/.codex/config.toml",
+            b"model = \"o3\"\n",
+        );
+
+    let registry = TrustRegistry::default_adapters();
+
+    // 1. Untrusted fork parent: must NOT register worktree in any harness.
+    let fork_res = {
+        let mut fs = SystemTrustFs::new(&mut system);
+        registry
+            .register_if_parent_trusted(&mut fs, std::slice::from_ref(&fork_parent), &fork_wt)
+            .expect("fork check")
+    };
+    assert_eq!(fork_res, None);
+    assert!(system.acts.is_empty());
+
+    // 2. Trusted parent (in Antigravity): registers exact worktree across all
+    //    installed harnesses while preserving top-level keys and existing fields.
+    let trusted_res = {
+        let mut fs = SystemTrustFs::new(&mut system);
+        registry
+            .register_if_parent_trusted(&mut fs, std::slice::from_ref(&parent), &worktree)
+            .expect("trusted parent")
+            .expect("should register")
+    };
+    assert_eq!(trusted_res.len(), 3);
+    assert!(trusted_res.iter().all(|r| r.status == TrustStatus::Updated));
+
+    let agy_bytes = match system
+        .files
+        .get(&PathBuf::from(
+            "/home/tester/.gemini/antigravity-cli/settings.json",
+        ))
+        .expect("agy")
+    {
+        FakeFile::File { bytes, .. } => bytes.clone(),
+        _ => panic!("expected file"),
+    };
+    let agy_json: serde_json::Value = serde_json::from_slice(&agy_bytes).expect("agy json");
+    assert_eq!(agy_json["theme"], "dark");
+    assert_eq!(
+        agy_json["trustedWorkspaces"],
+        serde_json::json!([parent.to_string_lossy(), worktree.to_string_lossy()])
+    );
+
+    let claude_bytes = match system
+        .files
+        .get(&PathBuf::from("/home/tester/.claude.json"))
+        .expect("claude")
+    {
+        FakeFile::File { bytes, .. } => bytes.clone(),
+        _ => panic!("expected file"),
+    };
+    let claude_json: serde_json::Value =
+        serde_json::from_slice(&claude_bytes).expect("claude json");
+    assert_eq!(claude_json["numStartups"], 9);
+    let wt_entry = &claude_json["projects"][worktree.to_string_lossy().as_ref()];
+    assert_eq!(wt_entry["hasTrustDialogAccepted"], true);
+    assert_eq!(wt_entry["allowedTools"], serde_json::json!(["Read"]));
+    assert_eq!(
+        claude_json["projects"][fork_parent.to_string_lossy().as_ref()]["hasTrustDialogAccepted"],
+        false
+    );
+
+    // 3. Re-running is an idempotent no-op with zero additional file writes.
+    let acts_before = system.acts.len();
+    let again = {
+        let mut fs = SystemTrustFs::new(&mut system);
+        registry
+            .register_if_parent_trusted(&mut fs, std::slice::from_ref(&parent), &worktree)
+            .expect("again")
+            .expect("parent still trusted")
+    };
+    assert!(
+        again
+            .iter()
+            .all(|r| r.status == TrustStatus::AlreadyTrusted)
+    );
+    assert_eq!(system.acts.len(), acts_before);
+
+    // 4. Claude Code adapter is a strict no-op when ~/.claude.json is absent,
+    //    even if ~/.claude directory exists.
+    let mut no_claude_json = fake_system().with_file(
+        "/home/tester/.gemini/antigravity-cli/settings.json",
+        br#"{"trustedWorkspaces":["/home/tester/code/repos/github.com/example-org/app"]}"#,
+    );
+    no_claude_json
+        .files
+        .insert(PathBuf::from("/home/tester/.claude"), FakeFile::Dir);
+    let res = {
+        let mut fs = SystemTrustFs::new(&mut no_claude_json);
+        registry
+            .register_if_parent_trusted(&mut fs, std::slice::from_ref(&parent), &worktree)
+            .expect("no claude json")
+            .expect("agy trusts parent")
+    };
+    assert_eq!(res[0].status, TrustStatus::Updated);
+    assert_eq!(res[1].adapter, "claude-code");
+    assert_eq!(res[1].status, TrustStatus::SkippedNotInstalled);
+    assert!(
+        !no_claude_json
+            .files
+            .contains_key(&PathBuf::from("/home/tester/.claude.json"))
+    );
+}
+
+#[test]
+fn test_trust_adapters_injectable_paths_and_exact_worktree_pruning() {
+    let custom_agy = PathBuf::from("/tmp/custom-trust/agy-settings.json");
+    let custom_claude = PathBuf::from("/tmp/custom-trust/claude.json");
+    let custom_codex = PathBuf::from("/tmp/custom-trust/codex.toml");
+
+    let parent = PathBuf::from("/code/repos/github.com/example-org/app");
+    let swept = PathBuf::from("/code/workspaces/github.com/example-org/app/swept-wt");
+    let active = PathBuf::from("/code/workspaces/github.com/example-org/app/active-wt");
+    let custom_codex_wt = PathBuf::from("/code/workspaces/github.com/example-org/app/extra-wt");
+
+    let mut system = fake_system()
+        .with_file(
+            &custom_agy,
+            serde_json::to_vec(&serde_json::json!({
+                "theme": "light",
+                "trustedWorkspaces": [
+                    parent.to_string_lossy(),
+                    swept.to_string_lossy(),
+                    active.to_string_lossy(),
+                ]
+            }))
+            .expect("agy json"),
+        )
+        .with_file(
+            &custom_claude,
+            serde_json::to_vec(&serde_json::json!({
+                "numStartups": 4,
+                "projects": {
+                    parent.to_string_lossy().into_owned(): {
+                        "hasTrustDialogAccepted": true,
+                        "allowedTools": ["Bash"]
+                    },
+                    swept.to_string_lossy().into_owned(): {
+                        "hasTrustDialogAccepted": true
+                    },
+                    active.to_string_lossy().into_owned(): {
+                        "hasTrustDialogAccepted": true
+                    }
+                }
+            }))
+            .expect("claude json"),
+        )
+        .with_file(
+            &custom_codex,
+            format!(
+                "model = \"o3\"\n\n[projects.\"{}\"]\ntrust_level = \"trusted\"\n\n[projects.\"{}\"]\ntrust_level = \"trusted\"\n\n[projects.\"{}\"]\ntrust_level = \"trusted\"\napproval_policy = \"on-request\"\n\n[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
+                parent.display(),
+                swept.display(),
+                custom_codex_wt.display(),
+                active.display()
+            ),
+        );
+
+    let registry = TrustRegistry::new(vec![
+        Box::new(AntigravityTrustAdapter::with_path(&custom_agy)),
+        Box::new(ClaudeCodeTrustAdapter::with_path(&custom_claude)),
+        Box::new(CodexTrustAdapter::with_path(&custom_codex)),
+    ]);
+
+    let pruned = {
+        let mut fs = SystemTrustFs::new(&mut system);
+        registry
+            .prune(&mut fs, &[swept.clone(), custom_codex_wt.clone()])
+            .expect("prune")
+    };
+    assert_eq!(pruned.len(), 3);
+    assert!(pruned.iter().all(|r| r.status == TrustStatus::Updated));
+    assert_eq!(pruned[0].paths_removed, vec![swept.clone()]);
+    assert_eq!(pruned[1].paths_removed, vec![swept.clone()]);
+    assert_eq!(
+        pruned[2].paths_removed,
+        vec![swept.clone(), custom_codex_wt.clone()]
+    );
+
+    // Antigravity: swept removed, parent + active + theme preserved.
+    let agy_bytes = match system.files.get(&custom_agy).expect("agy") {
+        FakeFile::File { bytes, .. } => bytes.clone(),
+        _ => panic!("expected file"),
+    };
+    let agy_json: serde_json::Value = serde_json::from_slice(&agy_bytes).expect("agy json");
+    assert_eq!(agy_json["theme"], "light");
+    assert_eq!(
+        agy_json["trustedWorkspaces"],
+        serde_json::json!([parent.to_string_lossy(), active.to_string_lossy()])
+    );
+
+    // Claude Code: swept removed, parent (+ allowedTools) + active + numStartups preserved.
+    let claude_bytes = match system.files.get(&custom_claude).expect("claude") {
+        FakeFile::File { bytes, .. } => bytes.clone(),
+        _ => panic!("expected file"),
+    };
+    let claude_json: serde_json::Value =
+        serde_json::from_slice(&claude_bytes).expect("claude json");
+    assert_eq!(claude_json["numStartups"], 4);
+    let projects = claude_json["projects"].as_object().expect("projects");
+    assert!(!projects.contains_key(swept.to_string_lossy().as_ref()));
+    assert_eq!(
+        projects[parent.to_string_lossy().as_ref()]["allowedTools"],
+        serde_json::json!(["Bash"])
+    );
+    assert_eq!(
+        projects[active.to_string_lossy().as_ref()]["hasTrustDialogAccepted"],
+        true
+    );
+
+    // Codex: swept section removed completely; extra-wt keeps its unrelated key
+    // without trust_level; parent + active + model preserved.
+    let codex_text = match system.files.get(&custom_codex).expect("codex") {
+        FakeFile::File { bytes, .. } => String::from_utf8(bytes.clone()).expect("utf8"),
+        _ => panic!("expected file"),
+    };
+    assert!(codex_text.contains("model = \"o3\""));
+    assert!(codex_text.contains(&format!("[projects.\"{}\"]", parent.display())));
+    assert!(codex_text.contains(&format!("[projects.\"{}\"]", active.display())));
+    assert!(!codex_text.contains(&format!("[projects.\"{}\"]", swept.display())));
+    assert!(codex_text.contains(&format!(
+        "[projects.\"{}\"]\napproval_policy = \"on-request\"",
+        custom_codex_wt.display()
+    )));
+
+    // Second prune is a clean no-op with zero additional file writes.
+    let acts_before = system.acts.len();
+    let again = {
+        let mut fs = SystemTrustFs::new(&mut system);
+        registry.prune(&mut fs, &[swept]).expect("prune again")
+    };
+    assert!(again.iter().all(|r| r.status == TrustStatus::Unchanged));
+    assert_eq!(system.acts.len(), acts_before);
 }
 
 /// Custom stub adapter verifying zero hardcoded harness logic in core.
@@ -602,6 +863,34 @@ impl WorkspaceTrustAdapter for StubTrustAdapter {
                 TrustStatus::Updated
             },
             paths_added: added,
+            paths_removed: vec![],
+        })
+    }
+
+    fn prune(
+        &self,
+        _fs: &mut dyn TrustFs,
+        paths: &[PathBuf],
+    ) -> Result<TrustAdapterResult, Failure> {
+        let mut recorded = self.recorded.borrow_mut();
+        let mut removed = Vec::new();
+        recorded.retain(|entry| {
+            if paths.contains(entry) {
+                removed.push(entry.clone());
+                false
+            } else {
+                true
+            }
+        });
+        Ok(TrustAdapterResult {
+            adapter: self.name.to_owned(),
+            status: if removed.is_empty() {
+                TrustStatus::Unchanged
+            } else {
+                TrustStatus::Updated
+            },
+            paths_added: vec![],
+            paths_removed: removed,
         })
     }
 }
