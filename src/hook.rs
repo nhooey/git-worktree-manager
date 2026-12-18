@@ -239,36 +239,45 @@ pub fn parse_head_branch(bytes: &[u8]) -> Option<String> {
     (!branch.is_empty()).then(|| branch.to_owned())
 }
 
+/// Inputs for formatting a `post-checkout` hook log line.
+#[derive(Clone, Debug)]
+pub struct CheckoutContext<'a> {
+    pub old: &'a str,
+    pub new: &'a str,
+    pub flag: &'a str,
+    pub worktree: &'a Path,
+    pub linked: bool,
+    pub branch: Option<String>,
+    pub time: Timestamp,
+    pub pid: u32,
+}
+
 /// Builds the JSON log line for `post-checkout`: a `worktree-add` event when
 /// `old` is all zeros in a linked worktree, else a `checkout` event.
-#[allow(clippy::too_many_arguments)]
-pub fn checkout_line(
-    old: &str,
-    new: &str,
-    flag: &str,
-    worktree: &Path,
-    linked: bool,
-    branch: Option<String>,
-    time: Timestamp,
-    pid: u32,
-) -> Result<String, String> {
-    let old = Oid::from_hex(old).ok_or_else(|| format!("invalid old object name: {old:?}"))?;
-    let new = Oid::from_hex(new).ok_or_else(|| format!("invalid new object name: {new:?}"))?;
-    let kind = match old.is_null() && linked {
+pub fn checkout_line(ctx: CheckoutContext<'_>) -> Result<String, String> {
+    let old =
+        Oid::from_hex(ctx.old).ok_or_else(|| format!("invalid old object name: {:?}", ctx.old))?;
+    let new =
+        Oid::from_hex(ctx.new).ok_or_else(|| format!("invalid new object name: {:?}", ctx.new))?;
+    let kind = match old.is_null() && ctx.linked {
         true => EventKind::WorktreeAdd {
-            worktree: worktree.to_path_buf(),
-            branch,
+            worktree: ctx.worktree.to_path_buf(),
+            branch: ctx.branch,
             new,
         },
         false => EventKind::Checkout {
-            worktree: worktree.to_path_buf(),
+            worktree: ctx.worktree.to_path_buf(),
             old,
             new,
-            flag: flag.to_owned(),
-            branch,
+            flag: ctx.flag.to_owned(),
+            branch: ctx.branch,
         },
     };
-    let event = Event { time, pid, kind };
+    let event = Event {
+        time: ctx.time,
+        pid: ctx.pid,
+        kind,
+    };
     serde_json::to_string(&event)
         .map(|mut json| {
             json.push('\n');

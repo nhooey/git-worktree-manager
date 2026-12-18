@@ -320,16 +320,16 @@ fn test_empty_input_does_nothing() {
 
 #[test]
 fn test_post_checkout_and_worktree_add_lines() {
-    let checkout = checkout_line(
-        A,
-        B,
-        "1",
-        Path::new("/src/app"),
-        false,
-        Some("feat".to_owned()),
-        time(),
-        42,
-    )
+    let checkout = checkout_line(CheckoutContext {
+        old: A,
+        new: B,
+        flag: "1",
+        worktree: Path::new("/src/app"),
+        linked: false,
+        branch: Some("feat".to_owned()),
+        time: time(),
+        pid: 42,
+    })
     .expect("checkout line");
     assert_eq!(
         parsed(&checkout),
@@ -346,16 +346,16 @@ fn test_post_checkout_and_worktree_add_lines() {
     );
     assert!(serde_json::from_str::<Event>(&checkout).is_ok());
 
-    let added = checkout_line(
-        ZERO,
-        B,
-        "1",
-        Path::new("/src/app.worktrees/a\"b\\c"),
-        true,
-        Some("fix".to_owned()),
-        time(),
-        42,
-    )
+    let added = checkout_line(CheckoutContext {
+        old: ZERO,
+        new: B,
+        flag: "1",
+        worktree: Path::new("/src/app.worktrees/a\"b\\c"),
+        linked: true,
+        branch: Some("fix".to_owned()),
+        time: time(),
+        pid: 42,
+    })
     .expect("worktree-add line");
     assert_eq!(
         parsed(&added),
@@ -371,22 +371,31 @@ fn test_post_checkout_and_worktree_add_lines() {
     assert!(serde_json::from_str::<Event>(&added).is_ok());
 
     // Zero old in the main checkout is a checkout, not a worktree-add.
-    let main_zero = checkout_line(ZERO, B, "1", Path::new("/src/app"), false, None, time(), 42)
-        .expect("main checkout");
+    let main_zero = checkout_line(CheckoutContext {
+        old: ZERO,
+        new: B,
+        flag: "1",
+        worktree: Path::new("/src/app"),
+        linked: false,
+        branch: None,
+        time: time(),
+        pid: 42,
+    })
+    .expect("main checkout");
     assert_eq!(parsed(&main_zero)["event"], "checkout");
     assert_eq!(parsed(&main_zero)["branch"], Value::Null);
 
     assert!(
-        checkout_line(
-            "not-an-oid",
-            B,
-            "1",
-            Path::new("/src/app"),
-            false,
-            None,
-            time(),
-            42
-        )
+        checkout_line(CheckoutContext {
+            old: "not-an-oid",
+            new: B,
+            flag: "1",
+            worktree: Path::new("/src/app"),
+            linked: false,
+            branch: None,
+            time: time(),
+            pid: 42,
+        })
         .is_err()
     );
 }

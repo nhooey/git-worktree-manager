@@ -295,33 +295,74 @@ fn run_status(
     }
 }
 
-fn run_plan(args: &PlanArgs, system: &mut impl System) -> Result<Status, Failure> {
+struct PlanParams<'a> {
+    catalog: &'a CatalogArgs,
+    confirm_retire: bool,
+    only_missing: bool,
+    code_symlink: Option<&'a Path>,
+    code_target: Option<&'a Path>,
+}
+
+struct PlannedCheckout {
+    canonical_root: PathBuf,
+    workspaces_root: Option<PathBuf>,
+    observed: ObservedCheckouts,
+    diff: DiffResult,
+    plan: CheckoutPlan,
+}
+
+fn build_plan(system: &impl System, params: &PlanParams<'_>) -> Result<PlannedCheckout, Failure> {
     let ResolvedLayout {
         canonical_root,
         workspaces_root,
         views_symlink,
         ssh_aliases,
-    } = resolve_layout(system, &args.catalog, args.code_symlink.as_deref())?;
-    let (code_symlink, code_target) =
-        resolve_views_swap(views_symlink, args.code_target.as_deref())?;
-    let catalog = load_catalog(system, &args.catalog.catalog)?;
+    } = resolve_layout(system, params.catalog, params.code_symlink)?;
+    let (code_symlink, code_target) = resolve_views_swap(views_symlink, params.code_target)?;
+    let catalog = load_catalog(system, &params.catalog.catalog)?;
     let observed = observe_checkouts_with_aliases(
         system,
         &canonical_root,
         workspaces_root.as_deref(),
-        &args.catalog.legacy_roots,
+        &params.catalog.legacy_roots,
         &ssh_aliases,
     )?;
     let diff_result = diff(&catalog, &observed);
     let options = PlanOptions {
         workspaces_root: workspaces_root.clone(),
         backup_root: names::backup_root(system.environment()),
-        confirm_retire: args.confirm_retire,
-        only_missing: args.only_missing,
+        confirm_retire: params.confirm_retire,
+        only_missing: params.only_missing,
         code_symlink,
         code_target,
     };
     let planned = plan(&diff_result, &observed, &options);
+    Ok(PlannedCheckout {
+        canonical_root,
+        workspaces_root,
+        observed,
+        diff: diff_result,
+        plan: planned,
+    })
+}
+
+fn run_plan(args: &PlanArgs, system: &mut impl System) -> Result<Status, Failure> {
+    let PlannedCheckout {
+        canonical_root,
+        workspaces_root,
+        observed,
+        diff: diff_result,
+        plan: planned,
+    } = build_plan(
+        system,
+        &PlanParams {
+            catalog: &args.catalog,
+            confirm_retire: args.confirm_retire,
+            only_missing: args.only_missing,
+            code_symlink: args.code_symlink.as_deref(),
+            code_target: args.code_target.as_deref(),
+        },
+    )?;
     let preflight = validate_plan(system, &planned, &observed)?;
 
     if let Some(script_path) = &args.emit_script {
@@ -368,32 +409,22 @@ fn run_plan(args: &PlanArgs, system: &mut impl System) -> Result<Status, Failure
 }
 
 fn run_apply(args: &ApplyArgs, system: &mut impl System) -> Result<Status, Failure> {
-    let ResolvedLayout {
+    let PlannedCheckout {
         canonical_root,
         workspaces_root,
-        views_symlink,
-        ssh_aliases,
-    } = resolve_layout(system, &args.catalog, args.code_symlink.as_deref())?;
-    let (code_symlink, code_target) =
-        resolve_views_swap(views_symlink, args.code_target.as_deref())?;
-    let catalog = load_catalog(system, &args.catalog.catalog)?;
-    let observed = observe_checkouts_with_aliases(
+        observed,
+        diff: diff_result,
+        plan: planned,
+    } = build_plan(
         system,
-        &canonical_root,
-        workspaces_root.as_deref(),
-        &args.catalog.legacy_roots,
-        &ssh_aliases,
+        &PlanParams {
+            catalog: &args.catalog,
+            confirm_retire: args.confirm_retire,
+            only_missing: args.only_missing,
+            code_symlink: args.code_symlink.as_deref(),
+            code_target: args.code_target.as_deref(),
+        },
     )?;
-    let diff_result = diff(&catalog, &observed);
-    let options = PlanOptions {
-        workspaces_root: workspaces_root.clone(),
-        backup_root: names::backup_root(system.environment()),
-        confirm_retire: args.confirm_retire,
-        only_missing: args.only_missing,
-        code_symlink,
-        code_target,
-    };
-    let planned = plan(&diff_result, &observed, &options);
     let registry = TrustRegistry::default_adapters();
     let apply_report = apply_plan(system, &planned, &observed, &registry, args.dry_run.dry_run)?;
     let succeeded = apply_report.succeeded() && diff_result.conflicts.is_empty();

@@ -5,7 +5,6 @@
 
 mod sandbox;
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -506,40 +505,6 @@ fn test_a_removed_worktrees_build_output_goes_in_the_same_sweep() {
 
 // A dry run ----------------------------------------------------------------------------------
 
-/// Every ref, the worktree list, and every file's and folder's
-/// modification time and size under the sandbox, the state folder, the
-/// build root and the backup among them.
-fn snapshot(s: &Sandbox, repo: &str) -> (String, String, BTreeMap<PathBuf, (u128, u64)>) {
-    fn walk(path: &Path, into: &mut BTreeMap<PathBuf, (u128, u64)>) {
-        let meta = fs::symlink_metadata(path).expect("metadata");
-        let modified = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_nanos());
-        into.insert(path.to_owned(), (modified, meta.len()));
-        if meta.is_dir() {
-            fs::read_dir(path)
-                .expect("a folder")
-                .for_each(|entry| walk(&entry.expect("an entry").path(), into));
-        }
-    }
-    let refs = s.git(
-        repo,
-        &[
-            "for-each-ref",
-            "--format=%(refname) %(objectname) %(symref)",
-        ],
-    );
-    let list = s.git(
-        repo,
-        &["--no-optional-locks", "worktree", "list", "--porcelain"],
-    );
-    let mut times = BTreeMap::new();
-    walk(Path::new(&s.tmp), &mut times);
-    (refs, list, times)
-}
-
 #[test]
 fn test_a_dry_run_changes_nothing() {
     let s = Sandbox::new();
@@ -573,9 +538,9 @@ fn test_a_dry_run_changes_nothing() {
     for worktree in [&feat, &landed] {
         utime(&join(worktree, ".gitignore"), 1_000_000_000.0);
     }
-    let before = snapshot(&s, &repo);
+    let before = s.snapshot(&repo);
     let planned = sweep(&s, &repo, &["--dry-run"], 0);
-    assert_eq!(snapshot(&s, &repo), before, "the first dry run wrote");
+    assert_eq!(s.snapshot(&repo), before, "the first dry run wrote");
     let repository = &planned["repositories"][0];
     assert_eq!(
         repository["totals"]["archives.planned"], 3,
@@ -591,7 +556,7 @@ fn test_a_dry_run_changes_nothing() {
             ] {
                 let ran = s.run(&args, Some(cwd), &[]);
                 assert_eq!(ran.code, 0, "{args:?}: {}", ran.stderr);
-                assert_eq!(snapshot(&s, &repo), before, "{args:?} in {cwd} wrote");
+                assert_eq!(s.snapshot(&repo), before, "{args:?} in {cwd} wrote");
             }
         }
     }
@@ -631,33 +596,48 @@ fn test_unattended_acts_only_where_the_repository_says_sweep() {
 
 // What moved between the plan and the act -------------------------------------------------------
 
-#[test]
-fn test_a_worktree_made_dirty_or_a_branch_moved_after_the_plan_is_kept_and_failed() {
-    let s = Sandbox::new();
-    let repo = clone(&s);
+/// Sets up a clone with a worktree (`dirty`), a branch (`moved`), an archivable
+/// `preview/try` branch so the sweep pushes into the backup, and a backup
+/// `post-receive` hook that dirties `dirty` and moves `moved` to a new commit
+/// (plus an optional extra hook command). Returns `(repo, dirty, elsewhere)`.
+fn setup_post_plan_mutation(
+    s: &Sandbox,
+    extra_hook_line: impl FnOnce(&str) -> Option<String>,
+) -> (String, String, String) {
+    let repo = clone(s);
     let dirty = s.add_worktree(&repo, "dirty");
     s.git(&repo, &["branch", "moved"]);
     // A branch to archive, so the sweep pushes into the backup.
     s.git(&repo, &["checkout", "--quiet", "-b", "preview/try"]);
     s.commit(&repo, "try.txt", "try\n");
     s.git(&repo, &["checkout", "--quiet", "main"]);
-    let elsewhere = s.git(
-        &repo,
-        &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "moved on"],
+    let elsewhere = s
+        .git(
+            &repo,
+            &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "moved on"],
+        )
+        .trim()
+        .to_owned();
+    let mut script = format!(
+        "#!/bin/sh\n\
+         printf 'new\\n' > {}\n\
+         git --git-dir={} update-ref refs/heads/moved {elsewhere}\n",
+        quoted(&join(&dirty, "new.txt")),
+        quoted(&join(&repo, ".git")),
     );
-    let elsewhere = elsewhere.trim();
+    if let Some(extra) = extra_hook_line(&repo) {
+        script.push_str(&extra);
+        script.push('\n');
+    }
+    backup_with_hook(s, &repo, &script);
+    (repo, dirty, elsewhere)
+}
+
+#[test]
+fn test_a_worktree_made_dirty_or_a_branch_moved_after_the_plan_is_kept_and_failed() {
+    let s = Sandbox::new();
+    let (repo, dirty, elsewhere) = setup_post_plan_mutation(&s, |_| None);
     let built = output(&s, &repo, &dirty, Some(format!("{dirty}\n").as_bytes()));
-    backup_with_hook(
-        &s,
-        &repo,
-        &format!(
-            "#!/bin/sh\n\
-             printf 'new\\n' > {}\n\
-             git --git-dir={} update-ref refs/heads/moved {elsewhere}\n",
-            quoted(&join(&dirty, "new.txt")),
-            quoted(&join(&repo, ".git")),
-        ),
-    );
     let report = sweep(&s, &repo, &[], 1);
     let kept = worktree(&report, &dirty);
     assert_eq!(kept["outcome"], "failed", "{kept:#}");
@@ -683,7 +663,7 @@ fn test_a_worktree_made_dirty_or_a_branch_moved_after_the_plan_is_kept_and_faile
     assert_eq!(moved["outcome"], "failed", "{moved:#}");
     assert_eq!(
         rev_parse(&s, &join(&repo, ".git"), "refs/heads/moved").as_deref(),
-        Some(elsewhere)
+        Some(elsewhere.as_str())
     );
     assert_eq!(branch(&report, "preview/try")["outcome"], "done");
 }
@@ -695,31 +675,11 @@ fn test_a_worktree_made_dirty_or_a_branch_moved_after_the_plan_is_kept_and_faile
 #[test]
 fn test_a_failure_in_one_round_outlasts_a_later_round_that_keeps_the_item() {
     let s = Sandbox::new();
-    let repo = clone(&s);
-    let dirty = s.add_worktree(&repo, "dirty");
-    s.git(&repo, &["branch", "moved"]);
-    s.git(&repo, &["checkout", "--quiet", "-b", "preview/try"]);
-    s.commit(&repo, "try.txt", "try\n");
-    s.git(&repo, &["checkout", "--quiet", "main"]);
-    let elsewhere = s.git(
-        &repo,
-        &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "moved on"],
-    );
-    let elsewhere = elsewhere.trim();
+    let (repo, dirty, _) = setup_post_plan_mutation(&s, |repo| {
+        let pending = state(&s, repo).join(SWEEP_PENDING_FILE);
+        Some(format!(": > {}", quoted(&pending.to_string_lossy())))
+    });
     let pending = state(&s, &repo).join(SWEEP_PENDING_FILE);
-    backup_with_hook(
-        &s,
-        &repo,
-        &format!(
-            "#!/bin/sh\n\
-             printf 'new\\n' > {}\n\
-             git --git-dir={} update-ref refs/heads/moved {elsewhere}\n\
-             : > {}\n",
-            quoted(&join(&dirty, "new.txt")),
-            quoted(&join(&repo, ".git")),
-            quoted(&pending.to_string_lossy()),
-        ),
-    );
     let printed = sweep(&s, &repo, &[], 1);
     assert!(!pending.exists(), "a second round ran");
     let written: Value = serde_json::from_str(&sandbox::read(

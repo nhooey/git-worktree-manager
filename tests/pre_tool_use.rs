@@ -53,8 +53,12 @@ fn run_fake(input: &str) -> (Status, String, String) {
 }
 
 fn run_binary(input: &str) -> (i32, String, String) {
+    run_binary_with_args(&["hook", "pre-tool-use"], input)
+}
+
+fn run_binary_with_args(args: &[&str], input: &str) -> (i32, String, String) {
     let mut child = Command::new(BIN)
-        .args(["hook", "pre-tool-use"])
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -178,30 +182,6 @@ fn test_binary_rejects_symlink_escape_and_dotdot_traversal() {
     // Malformed JSON through the real binary exits 0 with empty stdout/stderr.
     let (code, stdout, stderr) = run_binary(DENY_MALFORMED);
     assert_eq!((code, stdout.as_str(), stderr.as_str()), (0, "", ""));
-}
-
-fn run_binary_with_args(args: &[&str], input: &str) -> (i32, String, String) {
-    let mut child = Command::new(BIN)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn binary");
-
-    child
-        .stdin
-        .as_mut()
-        .expect("piped stdin")
-        .write_all(input.as_bytes())
-        .expect("write stdin");
-
-    let output = child.wait_with_output().expect("wait for binary");
-    (
-        output.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-    )
 }
 
 #[test]

@@ -17,8 +17,10 @@ use jiff::Timestamp;
 
 use crate::backup;
 use crate::model::Oid;
+use crate::model::event::{Event, EventKind};
 use crate::model::facts::{ArchiveFacts, RefFacts, RepositoryFacts};
 use crate::model::report::{BackupReport, Compare};
+use crate::names::{self, EVENTS_FILE};
 use crate::system::{Completed, Failure, System};
 
 pub use readme::{owner_readme, root_readme};
@@ -474,6 +476,55 @@ pub fn restore(
 ) -> Result<(), Failure> {
     act(system, git_dir, &fetch_args(backup, &archive.reference))?;
     act(system, git_dir, &create_args(branch, archive.oid))
+}
+
+/// Appends an `archived` event for each written archive to `state/events.jsonl`;
+/// a logging failure warns on standard error without failing the caller.
+pub fn log_archives(
+    system: &mut impl System,
+    state: &Path,
+    archives: &[RefFacts],
+    reason: Option<&str>,
+) {
+    let log = state.join(EVENTS_FILE);
+    let (time, pid) = (system.now(), system.pid());
+    let lines: Vec<String> = archives
+        .iter()
+        .filter_map(|a| {
+            let branch = backup::archive_branch(&a.name)
+                .unwrap_or(&a.name)
+                .to_owned();
+            let event = Event {
+                time,
+                pid,
+                kind: EventKind::Archived {
+                    branch,
+                    tip: a.oid,
+                    reference: a.name.clone(),
+                    reason: reason.map(str::to_owned),
+                },
+            };
+            serde_json::to_string(&event).ok().map(|line| line + "\n")
+        })
+        .collect();
+    for line in &lines {
+        if let Err(failure) = system.append(&log, line.as_bytes()) {
+            system.warn(&format!("could not log archive: {failure}"));
+        }
+    }
+}
+
+/// Appends `archived` events to the repository's state directory when one is
+/// configured.
+pub fn log_archives_for_repo(
+    system: &mut impl System,
+    common_dir: &Path,
+    archives: &[RefFacts],
+    reason: Option<&str>,
+) {
+    if let Some(state) = names::state_dir(system.environment(), common_dir) {
+        log_archives(system, &state, archives, reason);
+    }
 }
 
 /// Archives as the compare pass takes them.

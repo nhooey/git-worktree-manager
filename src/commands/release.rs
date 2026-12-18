@@ -6,8 +6,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use crate::cli::{DefaultBranchArg, Format, FormatArg};
-use crate::commands::{Status, append_event, print_json};
-use crate::locate::Reach;
+use crate::commands::{Status, append_event, print_json, resolve_target_worktree};
 use crate::lock;
 use crate::model::Note;
 use crate::model::event::EventKind;
@@ -16,7 +15,6 @@ use crate::model::report::SCHEMA;
 use crate::read;
 use crate::rules;
 use crate::system::{Failure, System, args};
-use crate::targets::{Source, Target, targets};
 
 #[derive(clap::Args, Clone, Debug, PartialEq, Eq)]
 pub struct Args {
@@ -105,46 +103,23 @@ pub fn render(report: &Report) -> String {
 }
 
 pub fn run(args_in: &Args, system: &mut impl System) -> Result<Status, Failure> {
-    let place = match &args_in.worktree {
-        Some(path) => system.real_path(path)?,
-        None => system.current_dir()?,
-    };
-    let target = targets(
+    let Some(resolved) = resolve_target_worktree(
         system,
-        Source::Repository(&place),
+        args_in.worktree.as_deref(),
         args_in.default_branch.default_branch.as_deref(),
     )?
-    .into_iter()
-    .next()
-    .ok_or_else(|| Failure::unreadable("no repository named"))?;
-    let located = read::located(system, &target)?;
-    let worktree = match &args_in.worktree {
-        Some(_) => place,
-        None => located
-            .worktree
-            .clone()
-            .ok_or_else(|| Failure::unreadable("no worktree at the current folder"))?,
-    };
-    let repo_folder = read::folder(system, &located.common_dir)?;
-    let target = Target {
-        path: repo_folder,
-        reach: Reach::Here,
-        ..target
-    };
-    let facts = read::repository(system, &target, false)?;
-    let Some(wt) = facts.worktrees.iter().find(|w| w.path == worktree) else {
-        system.warn(&format!(
-            "{} is no worktree of {}",
-            worktree.display(),
-            facts.path.display()
-        ));
+    else {
         return Ok(Status::Usage);
     };
-
-    let (released, previous_reason) = match decide(
-        wt.lock.as_ref().map(|l| &l.lock),
+    let decision = decide(
+        resolved.worktree_facts().lock.as_ref().map(|l| &l.lock),
         args_in.if_claude_agent.as_deref(),
-    ) {
+    );
+    let target = resolved.target;
+    let facts = resolved.facts;
+    let worktree = resolved.worktree;
+
+    let (released, previous_reason) = match decision {
         ReleaseDecision::AlreadyUnlocked => (false, None),
         ReleaseDecision::KeptOtherLock(reason) => (false, Some(reason)),
         ReleaseDecision::Unlock(reason) => {
