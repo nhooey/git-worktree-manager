@@ -15,7 +15,6 @@ use crate::archive;
 use crate::backup;
 use crate::checkouts::trust::{SystemTrustFs, TrustRegistry};
 use crate::model::Oid;
-use crate::model::event::{Event, EventKind};
 use crate::model::facts::{RefFacts, RepositoryFacts};
 use crate::model::ids::{ArchiveState, OutcomeKind};
 use crate::model::outcomes::{Outcome, Outcomes};
@@ -170,45 +169,9 @@ fn archive_and_compare(
     let report =
         archive::write_and_compare(system, &facts.common_dir, &facts.backup.path, archives);
     if report.archived > 0 {
-        log_archives(system, acting, archives, reason);
+        archive::log_archives(system, acting.state, archives, reason);
     }
     report.compares
-}
-
-/// Appends an `archived` event for each archive written to the log; a
-/// failure to log is said, and stops nothing.
-fn log_archives(
-    system: &mut impl System,
-    acting: &Acting<'_>,
-    archives: &[RefFacts],
-    reason: Option<&str>,
-) {
-    let log = acting.state.join(EVENTS_FILE);
-    let (time, pid) = (system.now(), system.pid());
-    let lines: Vec<String> = archives
-        .iter()
-        .filter_map(|a| {
-            let (branch, _) = backup::parse_archive_ref(&a.name)?;
-            let event = Event {
-                time,
-                pid,
-                kind: EventKind::Archived {
-                    branch,
-                    tip: a.oid,
-                    reference: a.name.clone(),
-                    reason: reason.map(str::to_owned),
-                },
-            };
-            serde_json::to_string(&event).ok().map(|line| line + "\n")
-        })
-        .collect();
-    let failed: Vec<Failure> = lines
-        .iter()
-        .filter_map(|line| system.append(&log, line.as_bytes()).err())
-        .collect();
-    failed
-        .iter()
-        .for_each(|failure| system.warn(&format!("logging an archive: {failure}")));
 }
 
 /// The plan made again from what the repository holds now, at the plan's

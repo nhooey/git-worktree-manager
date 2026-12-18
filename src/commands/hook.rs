@@ -274,16 +274,16 @@ fn worktree_head(system: &impl System, worktree: &Path) -> Result<(bool, Option<
 fn post_checkout(args: &PostCheckoutArgs, system: &mut impl System) -> Result<(), Failure> {
     let worktree = system.current_dir()?;
     let (linked, branch) = worktree_head(system, &worktree)?;
-    let line = hook::checkout_line(
-        &args.old,
-        &args.new,
-        &args.flag,
-        &worktree,
+    let line = hook::checkout_line(hook::CheckoutContext {
+        old: &args.old,
+        new: &args.new,
+        flag: &args.flag,
+        worktree: &worktree,
         linked,
         branch,
-        system.now(),
-        system.pid(),
-    )
+        time: system.now(),
+        pid: system.pid(),
+    })
     .map_err(Failure::unreadable)?;
     let log = system
         .environment()

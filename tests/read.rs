@@ -3,7 +3,7 @@
 
 mod sandbox;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -976,47 +976,13 @@ fn test_every_format_prints_the_json() {
 
 // Reading changes nothing ---------------------------------------------------------------
 
-/// Every ref, the worktree list, and every file's and folder's
-/// modification time and size under the sandbox, the state folder and the
-/// backup among them.
-fn snapshot(s: &Sandbox, repo: &str) -> (String, String, BTreeMap<PathBuf, (u128, u64)>) {
-    fn walk(path: &Path, into: &mut BTreeMap<PathBuf, (u128, u64)>) {
-        let meta = fs::symlink_metadata(path).expect("metadata");
-        let modified = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_nanos());
-        into.insert(path.to_owned(), (modified, meta.len()));
-        if meta.is_dir() {
-            fs::read_dir(path)
-                .expect("a folder")
-                .for_each(|entry| walk(&entry.expect("an entry").path(), into));
-        }
-    }
-    let refs = s.git(
-        repo,
-        &[
-            "for-each-ref",
-            "--format=%(refname) %(objectname) %(symref)",
-        ],
-    );
-    let list = s.git(
-        repo,
-        &["--no-optional-locks", "worktree", "list", "--porcelain"],
-    );
-    let mut times = BTreeMap::new();
-    walk(Path::new(&s.tmp), &mut times);
-    (refs, list, times)
-}
-
 #[test]
 fn test_reading_changes_nothing() {
     let s = Sandbox::new();
     let repo = clone_with_everything(&s);
     let state = join(&s.tmp, "state");
     fs::create_dir_all(&state).expect("the state folder");
-    let before = snapshot(&s, &repo);
+    let before = s.snapshot(&repo);
 
     let system = Real::new(s.environment());
     let target = Target {
@@ -1026,11 +992,11 @@ fn test_reading_changes_nothing() {
     };
     let read = read::repository(&system, &target, true).expect("the facts");
     read::settings(&read.common_dir).expect("the settings");
-    assert_eq!(snapshot(&s, &repo), before, "read::repository wrote");
+    assert_eq!(s.snapshot(&repo), before, "read::repository wrote");
 
     for args in [&["facts", "--size"][..], &["facts", "--format", "json"]] {
         let ran = s.run(args, Some(&repo), &[]);
         assert_eq!(ran.code, 0, "{}", ran.stderr);
-        assert_eq!(snapshot(&s, &repo), before, "{args:?} wrote");
+        assert_eq!(s.snapshot(&repo), before, "{args:?} wrote");
     }
 }

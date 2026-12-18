@@ -4,9 +4,9 @@
 
 mod sandbox;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use git_worktree_manager::model::ids::CommandName;
 use git_worktree_manager::model::report::Report;
@@ -709,40 +709,6 @@ fn test_a_missing_manifest_fails_before_any_report() {
 
 // Writing nothing ------------------------------------------------------------------------
 
-/// Every ref, the worktree list, and every file's and folder's
-/// modification time and size under the sandbox, the state folder and the
-/// backup among them.
-fn snapshot(s: &Sandbox, repo: &str) -> (String, String, BTreeMap<PathBuf, (u128, u64)>) {
-    fn walk(path: &Path, into: &mut BTreeMap<PathBuf, (u128, u64)>) {
-        let meta = fs::symlink_metadata(path).expect("metadata");
-        let modified = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_nanos());
-        into.insert(path.to_owned(), (modified, meta.len()));
-        if meta.is_dir() {
-            fs::read_dir(path)
-                .expect("a folder")
-                .for_each(|entry| walk(&entry.expect("an entry").path(), into));
-        }
-    }
-    let refs = s.git(
-        repo,
-        &[
-            "for-each-ref",
-            "--format=%(refname) %(objectname) %(symref)",
-        ],
-    );
-    let list = s.git(
-        repo,
-        &["--no-optional-locks", "worktree", "list", "--porcelain"],
-    );
-    let mut times = BTreeMap::new();
-    walk(Path::new(&s.tmp), &mut times);
-    (refs, list, times)
-}
-
 #[test]
 fn test_status_writes_nothing() {
     let s = Sandbox::new();
@@ -757,7 +723,7 @@ fn test_status_writes_nothing() {
     s.write(&manifest, r#"[{"path": "repo"}]"#);
     let state = join(&s.tmp, "state");
     fs::create_dir_all(&state).expect("the state folder");
-    let before = snapshot(&s, &c.repo);
+    let before = s.snapshot(&c.repo);
     for format in FORMATS {
         for args in [
             vec!["status", "--format", format],
@@ -775,7 +741,7 @@ fn test_status_writes_nothing() {
             for cwd in [&c.repo, &c.feat] {
                 let ran = s.run(&args, Some(cwd), &[]);
                 assert_eq!(ran.code, 0, "{args:?}: {}", ran.stderr);
-                assert_eq!(snapshot(&s, &c.repo), before, "{args:?} in {cwd} wrote");
+                assert_eq!(s.snapshot(&c.repo), before, "{args:?} in {cwd} wrote");
             }
         }
     }

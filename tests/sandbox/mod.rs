@@ -7,9 +7,10 @@
 // Each test file uses its own part of the sandbox.
 #![allow(dead_code)]
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use git_worktree_manager::environment::Environment;
@@ -287,5 +288,39 @@ impl Sandbox {
                 }
             })
             .collect()
+    }
+
+    /// Every ref, the worktree list, and every file's and folder's
+    /// modification time and size under the sandbox, the state folder, the
+    /// build root and the backup among them.
+    pub fn snapshot(&self, repo: &str) -> (String, String, BTreeMap<PathBuf, (u128, u64)>) {
+        fn walk(path: &Path, into: &mut BTreeMap<PathBuf, (u128, u64)>) {
+            let meta = fs::symlink_metadata(path).expect("metadata");
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            into.insert(path.to_owned(), (modified, meta.len()));
+            if meta.is_dir() {
+                fs::read_dir(path)
+                    .expect("a folder")
+                    .for_each(|entry| walk(&entry.expect("an entry").path(), into));
+            }
+        }
+        let refs = self.git(
+            repo,
+            &[
+                "for-each-ref",
+                "--format=%(refname) %(objectname) %(symref)",
+            ],
+        );
+        let list = self.git(
+            repo,
+            &["--no-optional-locks", "worktree", "list", "--porcelain"],
+        );
+        let mut times = BTreeMap::new();
+        walk(Path::new(&self.tmp), &mut times);
+        (refs, list, times)
     }
 }

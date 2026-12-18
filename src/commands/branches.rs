@@ -15,16 +15,13 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::archive;
-use crate::backup;
 use crate::cli::{DefaultBranchArg, ReportFormat, ReportFormatArg, RepositoryArg};
 use crate::commands::{Status, print_json};
 use crate::locate;
 use crate::model::Oid;
-use crate::model::event::{Event, EventKind};
 use crate::model::facts::{RefFacts, RepositoryFacts};
 use crate::model::ids::{CommandName, OutcomeKind};
 use crate::model::report::{DefaultRef, SCHEMA};
-use crate::names::{self, EVENTS_FILE};
 use crate::read;
 use crate::rules::branch::{
     self, DEFAULT_KEEP_PATTERNS, LocalBranchInput, MergedKind, RemoteBranchInput, RemoteRelation,
@@ -765,31 +762,6 @@ fn current_local_tip(common_dir: &Path, branch: &str) -> Result<Option<Oid>, Fai
         .transpose()
 }
 
-fn log_archive(system: &mut impl System, common_dir: &Path, reference: &RefFacts, reason: &str) {
-    let Some(state) = names::state_dir(system.environment(), common_dir) else {
-        return;
-    };
-    let branch = backup::archive_branch(&reference.name)
-        .unwrap_or(&reference.name)
-        .to_owned();
-    let event = Event {
-        time: system.now(),
-        pid: system.pid(),
-        kind: EventKind::Archived {
-            branch,
-            tip: reference.oid,
-            reference: reference.name.clone(),
-            reason: Some(reason.to_owned()),
-        },
-    };
-    if let Ok(line) = serde_json::to_string(&event)
-        && let Err(failure) =
-            system.append(&state.join(EVENTS_FILE), format!("{line}\n").as_bytes())
-    {
-        system.warn(&format!("could not log archive: {failure}"));
-    }
-}
-
 /// Archives `oid` at `archive_ref` in the canonical bare backup and verifies
 /// it; returns `Err` if writing or verification fails so callers never delete
 /// an unarchived branch.
@@ -807,7 +779,12 @@ fn archive_before_delete(
     let report =
         archive::write_and_compare(system, common_dir, backup_path, std::slice::from_ref(&item));
     if report.archived > 0 {
-        log_archive(system, common_dir, &item, "branches tidy");
+        archive::log_archives_for_repo(
+            system,
+            common_dir,
+            std::slice::from_ref(&item),
+            Some("branches tidy"),
+        );
     }
     if report.failed > 0 {
         let detail = report

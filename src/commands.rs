@@ -22,16 +22,20 @@ pub mod rules;
 pub mod status;
 pub mod sweep;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
 use crate::environment::Environment;
+use crate::locate::Reach;
 use crate::model::event::{Event, EventKind};
+use crate::model::facts::{RepositoryFacts, WorktreeFacts};
 use crate::model::ids::{CommandName, ErrorCode};
 use crate::model::report::{ErrorReport, SCHEMA};
 use crate::names::{self, EVENTS_FILE};
+use crate::read;
 use crate::system::{Failure, System};
+use crate::targets::{Source, Target, targets};
 
 /// A command's exit status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +108,67 @@ pub fn resolve_who(explicit: Option<&str>, environment: &Environment) -> String 
         .or_else(|| non_empty(environment.var("WORKTREES_WHO")))
         .or_else(|| non_empty(environment.var("USER")))
         .unwrap_or_else(|| "unknown".to_owned())
+}
+
+/// A single worktree located within its owning repository's facts.
+pub struct ResolvedWorktree {
+    pub target: Target,
+    pub facts: RepositoryFacts,
+    pub worktree: PathBuf,
+    index: usize,
+}
+
+impl ResolvedWorktree {
+    pub fn worktree_facts(&self) -> &WorktreeFacts {
+        &self.facts.worktrees[self.index]
+    }
+}
+
+/// Resolves an explicit `--worktree` path or the current directory to the
+/// owning repository's facts and matching worktree entry. Returns `Ok(None)`
+/// after warning when the path is not a registered worktree of the repository.
+pub fn resolve_target_worktree(
+    system: &mut impl System,
+    worktree_arg: Option<&Path>,
+    default_branch: Option<&str>,
+) -> Result<Option<ResolvedWorktree>, Failure> {
+    let place = match worktree_arg {
+        Some(path) => system.real_path(path)?,
+        None => system.current_dir()?,
+    };
+    let target = targets(system, Source::Repository(&place), default_branch)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| Failure::unreadable("no repository named"))?;
+    let located = read::located(system, &target)?;
+    let worktree = match worktree_arg {
+        Some(_) => place,
+        None => located
+            .worktree
+            .clone()
+            .ok_or_else(|| Failure::unreadable("no worktree at the current folder"))?,
+    };
+    let repo_folder = read::folder(system, &located.common_dir)?;
+    let target = Target {
+        path: repo_folder,
+        reach: Reach::Here,
+        ..target
+    };
+    let facts = read::repository(system, &target, false)?;
+    let Some(index) = facts.worktrees.iter().position(|w| w.path == worktree) else {
+        system.warn(&format!(
+            "{} is no worktree of {}",
+            worktree.display(),
+            facts.path.display()
+        ));
+        return Ok(None);
+    };
+    Ok(Some(ResolvedWorktree {
+        target,
+        facts,
+        worktree,
+        index,
+    }))
 }
 
 /// Appends one structured event to the repository's `events.jsonl` log; warns

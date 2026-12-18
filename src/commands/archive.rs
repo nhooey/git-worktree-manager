@@ -11,12 +11,11 @@ use crate::backup;
 use crate::cli::{DefaultBranchArg, DryRunArg, Format, FormatArg, RepositoriesArg, RepositoryArg};
 use crate::commands::{Status, print_json};
 use crate::locate;
-use crate::model::event::{Event, EventKind};
 use crate::model::facts::{ArchiveFacts, RefFacts};
 use crate::model::ids::{CommandName, OutcomeKind, ProblemCode};
 use crate::model::report::{BackupReport, DefaultRef, Report, RepositoryReport, SCHEMA, Totals};
 use crate::model::{Note, Oid};
-use crate::names::{self, EVENTS_FILE};
+use crate::names;
 use crate::read;
 use crate::system::{Failure, System};
 use crate::targets::{self, Source, Target};
@@ -237,47 +236,6 @@ fn existing_ref(
         .map(|mut r| r.peel_to_id().map(|id| Oid(id.detach())))
         .transpose()
         .map_err(|e| failed(&e))
-}
-
-/// Appends an `archived` event for each archive written to the repository's
-/// log; a failure to log warns on standard error and stops nothing.
-fn log_archives(
-    system: &mut impl System,
-    common_dir: &Path,
-    archives: &[RefFacts],
-    reason: Option<&str>,
-) {
-    let Some(state) = names::state_dir(system.environment(), common_dir) else {
-        return;
-    };
-    let log = state.join(EVENTS_FILE);
-    let (time, pid) = (system.now(), system.pid());
-    let lines: Vec<String> = archives
-        .iter()
-        .filter_map(|a| {
-            let branch = backup::archive_branch(&a.name)
-                .unwrap_or(&a.name)
-                .to_owned();
-            let event = Event {
-                time,
-                pid,
-                kind: EventKind::Archived {
-                    branch,
-                    tip: a.oid,
-                    reference: a.name.clone(),
-                    reason: reason.map(str::to_owned),
-                },
-            };
-            serde_json::to_string(&event).ok().map(|line| line + "\n")
-        })
-        .collect();
-    let failed: Vec<Failure> = lines
-        .iter()
-        .filter_map(|line| system.append(&log, line.as_bytes()).err())
-        .collect();
-    failed
-        .iter()
-        .for_each(|failure| system.warn(&format!("could not log archive: {failure}")));
 }
 
 /// Whether a worktree has `branch` checked out, made or not yet.
@@ -603,7 +561,7 @@ fn write(args: &WriteArgs, system: &mut impl System) -> Result<Status, Failure> 
                             &chosen.already_archived,
                         );
                         if backup.archived > 0 {
-                            log_archives(
+                            archive::log_archives_for_repo(
                                 system,
                                 &chosen.common_dir,
                                 &chosen.archives,

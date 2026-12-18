@@ -5,7 +5,7 @@
 //! older than an hour, and formats one line when the last report has items
 //! waiting on a person.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
 
@@ -118,10 +118,27 @@ pub fn attention_notice(repo_name: &str, report: &Report) -> Option<String> {
     ))
 }
 
-/// Reads `last-sweep.json` for one repository and prints its one-line
-/// attention notice when anything waits on a person, without scanning git or
-/// starting a sweep.
-pub fn notice(system: &mut impl System, repository: Option<&Path>) -> Result<(), Failure> {
+/// Reads and parses `last-sweep.json` for `common_dir`, returning its path and
+/// parsed report when valid JSON exists.
+fn read_last_sweep(
+    system: &impl System,
+    common_dir: &Path,
+) -> Result<(PathBuf, Option<Report>), Failure> {
+    let state = state_dir(system, common_dir)?;
+    let last_sweep_path = state.join(LAST_SWEEP_FILE);
+    let report = system
+        .read_file(&last_sweep_path)?
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    Ok((last_sweep_path, report))
+}
+
+/// Resolves one repository target, reads its `last-sweep.json`, prints its
+/// one-line attention notice if anything waits on a person, and returns its
+/// common git directory.
+fn print_notice_for_repository(
+    system: &mut impl System,
+    repository: Option<&Path>,
+) -> Result<PathBuf, Failure> {
     let source = match repository {
         Some(path) => Source::Repository(path),
         None => Source::Here,
@@ -131,12 +148,7 @@ pub fn notice(system: &mut impl System, repository: Option<&Path>) -> Result<(),
         .next()
         .ok_or_else(|| Failure::unreadable("no repository target"))?;
     let located = read::located(system, &target)?;
-    let state = state_dir(system, &located.common_dir)?;
-    let last_sweep_path = state.join(LAST_SWEEP_FILE);
-
-    let report: Option<Report> = system
-        .read_file(&last_sweep_path)?
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let (_, report) = read_last_sweep(system, &located.common_dir)?;
 
     if let Some(parsed) = &report {
         let name = repository_name(&located.common_dir);
@@ -145,6 +157,14 @@ pub fn notice(system: &mut impl System, repository: Option<&Path>) -> Result<(),
         }
     }
 
+    Ok(located.common_dir)
+}
+
+/// Reads `last-sweep.json` for one repository and prints its one-line
+/// attention notice when anything waits on a person, without scanning git or
+/// starting a sweep.
+pub fn notice(system: &mut impl System, repository: Option<&Path>) -> Result<(), Failure> {
+    let _ = print_notice_for_repository(system, repository)?;
     Ok(())
 }
 
@@ -152,13 +172,8 @@ pub fn notice(system: &mut impl System, repository: Option<&Path>) -> Result<(),
 /// older than [`BACKSTOP_AGE`], without printing anything to standard output.
 /// Returns `true` when a detached sweep was started.
 pub fn trigger_if_stale(system: &mut impl System, common_dir: &Path) -> Result<bool, Failure> {
-    let state = state_dir(system, common_dir)?;
-    let last_sweep_path = state.join(LAST_SWEEP_FILE);
     let now = system.now();
-
-    let report: Option<Report> = system
-        .read_file(&last_sweep_path)?
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let (last_sweep_path, report) = read_last_sweep(system, common_dir)?;
 
     let last_time = match &report {
         Some(parsed) => Some(parsed.time),
@@ -181,30 +196,8 @@ pub fn trigger_if_stale(system: &mut impl System, common_dir: &Path) -> Result<b
 /// `sweep --unattended` detached when `last-sweep.json` is absent or older
 /// than [`BACKSTOP_AGE`].
 pub fn run(system: &mut impl System, repository: Option<&Path>) -> Result<(), Failure> {
-    let source = match repository {
-        Some(path) => Source::Repository(path),
-        None => Source::Here,
-    };
-    let target = targets(system, source, None)?
-        .into_iter()
-        .next()
-        .ok_or_else(|| Failure::unreadable("no repository target"))?;
-    let located = read::located(system, &target)?;
-    let state = state_dir(system, &located.common_dir)?;
-    let last_sweep_path = state.join(LAST_SWEEP_FILE);
-
-    let report: Option<Report> = system
-        .read_file(&last_sweep_path)?
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-
-    if let Some(parsed) = &report {
-        let name = repository_name(&located.common_dir);
-        if let Some(line) = attention_notice(&name, parsed) {
-            system.print(&line)?;
-        }
-    }
-
-    let _ = trigger_if_stale(system, &located.common_dir)?;
+    let common_dir = print_notice_for_repository(system, repository)?;
+    let _ = trigger_if_stale(system, &common_dir)?;
     Ok(())
 }
 
