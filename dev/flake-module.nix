@@ -10,6 +10,7 @@ in
   imports = [
     inputs.devshell.flakeModule
     inputs.treefmt-nix.flakeModule
+    inputs.nix-dev-modules.flakeModules.default
   ];
 
   perSystem =
@@ -255,66 +256,44 @@ in
             '';
       };
 
-      treefmt = {
-        projectRootFile = "flake.nix";
-        programs = {
-          nixfmt.enable = true;
-          rustfmt.enable = true;
+      nixDevModules = {
+        analysisShell = {
+          enable = true;
+          name = "git-worktree-manager-analysis";
+          languages = [ "rust" ];
+          extraPackages = [
+            pkgs.cargo
+            pkgs.rustc
+          ];
+        };
+
+        treefmtPresets = {
+          enable = true;
+          markdown = false;
+          rust = true;
         };
       };
+
+      # `checks.hooks-plugin` runs `shellcheck -x -P SCRIPTDIR` over the sourced
+      # plugin scripts; treefmt's bare shellcheck cannot follow SCRIPTDIR sources.
+      treefmt.programs.shellcheck.enable = false;
 
       # numtide/devshell installs its launcher as $DEVSHELL_DIR/bin/<name>,
       # so the name must not be a command's: inside this devshell it would
       # shadow the real command.
       # fish runs the `env --shell fish` test, which cargo test skips
       # without it.
-      devshells = {
-        default = {
-          name = "git-worktree-manager-dev";
-          packages = [
-            pkgs.cargo
-            pkgs.cargo-nextest
-            pkgs.clippy
-            pkgs.fish
-            pkgs.rustc
-            pkgs.rustfmt
-          ]
-          ++ runtimeInputs;
-        };
-
-        # Opt-in structural analysis shell kept separate from devshells.default
-        # so routine direnv activation stays lean.
-        analysis = {
-          name = "git-worktree-manager-analysis";
-          motd = "git-worktree-manager-analysis — run 'menu' to list commands.";
-          packages = [
-            pkgs.cargo
-            pkgs.rustc
-          ];
-          commands = [
-            # analysis
-            {
-              category = "analysis";
-              help = "Search code structurally by AST pattern";
-              package = pkgs.ast-grep;
-            }
-            {
-              category = "analysis";
-              help = "Detect unused Cargo dependencies";
-              package = pkgs.cargo-machete;
-            }
-            {
-              category = "analysis";
-              help = "Inspect Rust module trees and dependency graphs";
-              package = pkgs.cargo-modules;
-            }
-            {
-              category = "analysis";
-              help = "Explore Nix derivation and runtime closures";
-              package = pkgs.nix-tree;
-            }
-          ];
-        };
+      devshells.default = {
+        name = "git-worktree-manager-dev";
+        packages = [
+          pkgs.cargo
+          pkgs.cargo-nextest
+          pkgs.clippy
+          pkgs.fish
+          pkgs.rustc
+          pkgs.rustfmt
+        ]
+        ++ runtimeInputs;
       };
     };
 }
