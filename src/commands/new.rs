@@ -8,7 +8,7 @@ use serde::Serialize;
 use crate::branch_name;
 use crate::checkouts::trust::{SystemTrustFs, TrustRegistry};
 use crate::cli::{DefaultBranchArg, Format, FormatArg, RepositoryArg};
-use crate::commands::{Status, append_event, print_json, resolve_who};
+use crate::commands::{Status, append_event, print_json, resolve_who, warn_unreadable_backup};
 use crate::config::{LayoutConfig, LayoutOverrides};
 use crate::locate::Reach;
 use crate::lock;
@@ -43,7 +43,7 @@ pub struct Args {
     #[arg(long, value_name = "slug")]
     pub workspace: Option<String>,
     /// Starting commit or ref (default: origin/<default>)
-    #[arg(long, value_name = "ref")]
+    #[arg(long, visible_alias = "base", value_name = "ref")]
     pub from: Option<String>,
     /// Explicit worktree directory (overrides --workspaces-root / default layout)
     #[arg(long, value_name = "dir")]
@@ -177,6 +177,7 @@ pub fn run(args_in: &Args, system: &mut impl System) -> Result<Status, Failure> 
         ..target
     };
     let facts = read::repository(system, &target, false)?;
+    warn_unreadable_backup(system, &facts);
     let branch = args_in.branch();
     let workspace_slug = match &args_in.workspace {
         Some(slug) => validate_workspace_slug(slug)?,
@@ -200,7 +201,7 @@ pub fn run(args_in: &Args, system: &mut impl System) -> Result<Status, Failure> 
             .map(|default| format!("origin/{}", default.branch))
             .ok_or_else(|| {
                 Failure::unreadable(
-                    "no default branch is known; pass --from <ref> or --default-branch <branch>",
+                    "no default branch is known; pass --from <ref> (or --base <ref>) or --default-branch <branch>",
                 )
             })?,
     };

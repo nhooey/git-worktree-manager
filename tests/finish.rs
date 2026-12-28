@@ -288,3 +288,35 @@ fn test_a_path_that_is_no_worktree_is_a_usage_error() {
     assert_eq!((ran.code, ran.stdout.as_str()), (2, ""), "{}", ran.stderr);
     assert!(ran.stderr.contains("is no worktree of"), "{}", ran.stderr);
 }
+
+#[test]
+fn test_finish_preserves_permission_error_on_unreadable_state_dir_instead_of_file_exists() {
+    struct RestoreMode(PathBuf);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    let s = Sandbox::new();
+    let repo = s.cloned();
+    let landed = s.add_worktree(&repo, "landed");
+    let state_dir = state(&s, &repo);
+    let state_parent = state_dir.parent().expect("state parent").to_path_buf();
+    fs::create_dir_all(&state_dir).expect("create state dir");
+    fs::set_permissions(&state_parent, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+    let _guard = RestoreMode(state_parent);
+
+    let ran = s.run(&["finish", &landed], Some(&repo), &[]);
+    assert_eq!(ran.code, 1, "stderr={} stdout={}", ran.stderr, ran.stdout);
+    assert!(
+        !ran.stderr.contains("File exists") && !ran.stderr.contains("os error 17"),
+        "permission error was masked as File exists: {}",
+        ran.stderr
+    );
+    assert!(
+        ran.stderr.contains("Permission denied") || ran.stderr.contains("Operation not permitted"),
+        "expected permission error detail: {}",
+        ran.stderr
+    );
+}

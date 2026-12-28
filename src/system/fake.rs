@@ -106,6 +106,13 @@ pub struct Fake {
     pub programs: BTreeMap<(PathBuf, OsString, Vec<OsString>), Completed>,
     /// Running processes' start times, by pid.
     pub processes: BTreeMap<u32, Timestamp>,
+    /// Loopback TCP ports reported as listening.
+    pub listening_ports: BTreeSet<u16>,
+    /// Whether loopback port probes succeed; false simulates a sandbox that
+    /// blocks socket probes (`None`, failing closed).
+    pub probe_ports: bool,
+    /// Path prefixes that fail reads with `PermissionDenied`.
+    pub denied_paths: BTreeSet<PathBuf>,
     /// Free bytes by volume mount point; a path is on the longest that
     /// holds it.
     pub volumes: BTreeMap<PathBuf, u64>,
@@ -132,6 +139,9 @@ impl Fake {
             git: BTreeMap::new(),
             programs: BTreeMap::new(),
             processes: BTreeMap::new(),
+            listening_ports: BTreeSet::new(),
+            probe_ports: true,
+            denied_paths: BTreeSet::new(),
             volumes: BTreeMap::new(),
             held: BTreeSet::new(),
             acts: Vec::new(),
@@ -229,6 +239,40 @@ impl Fake {
             processes: self.processes.into_iter().chain([(pid, start)]).collect(),
             ..self
         }
+    }
+
+    pub fn with_listening_port(self, port: u16) -> Self {
+        Self {
+            listening_ports: self.listening_ports.into_iter().chain([port]).collect(),
+            ..self
+        }
+    }
+
+    pub fn with_port_probe_blocked(self) -> Self {
+        Self {
+            probe_ports: false,
+            ..self
+        }
+    }
+
+    pub fn with_denied_path(self, path: impl Into<PathBuf>) -> Self {
+        Self {
+            denied_paths: self.denied_paths.into_iter().chain([path.into()]).collect(),
+            ..self
+        }
+    }
+
+    fn denied(&self, path: &Path) -> Option<Failure> {
+        self.denied_paths
+            .iter()
+            .any(|prefix| path.starts_with(prefix))
+            .then(|| {
+                Failure::unreadable(format!(
+                    "{}: Operation not permitted (os error 1)",
+                    path.display()
+                ))
+                .with_permission_denied(true)
+            })
     }
 
     pub fn with_volume(self, mount: impl Into<PathBuf>, free: u64) -> Self {
@@ -337,8 +381,16 @@ impl System for Fake {
         Ok(self.processes.get(&pid).copied())
     }
 
+    fn loopback_port_listening(&self, port: u16) -> Option<bool> {
+        self.probe_ports
+            .then(|| self.listening_ports.contains(&port))
+    }
+
     fn read_file(&self, path: &Path) -> Result<Option<Vec<u8>>, Failure> {
         let path = self.absolute(path);
+        if let Some(failure) = self.denied(&path) {
+            return Err(failure);
+        }
         match self.files.get(&path) {
             Some(FakeFile::File { bytes, .. }) => Ok(Some(bytes.clone())),
             Some(FakeFile::Dir) => Err(Failure::unreadable(format!(
@@ -359,6 +411,9 @@ impl System for Fake {
 
     fn metadata(&self, path: &Path) -> Result<Option<Metadata>, Failure> {
         let path = self.absolute(path);
+        if let Some(failure) = self.denied(&path) {
+            return Err(failure);
+        }
         Ok(match self.files.get(&path) {
             Some(FakeFile::File {
                 bytes,
@@ -391,6 +446,9 @@ impl System for Fake {
     fn file_id(&self, path: &Path) -> Result<Option<FileId>, Failure> {
         use std::hash::{Hash, Hasher};
         let path = self.absolute(path);
+        if let Some(failure) = self.denied(&path) {
+            return Err(failure);
+        }
         Ok(self.metadata(&path)?.map(|_| {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             path.hash(&mut hasher);
@@ -403,6 +461,9 @@ impl System for Fake {
 
     fn list_dir(&self, path: &Path) -> Result<Vec<OsString>, Failure> {
         let path = self.absolute(path);
+        if let Some(failure) = self.denied(&path) {
+            return Err(failure);
+        }
         let names: BTreeSet<OsString> = self
             .files
             .keys()

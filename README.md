@@ -64,7 +64,8 @@ git-worktree-manager status [OPTIONS] [worktree-or-branch]...
 ```
 
 - `[worktree-or-branch]...`: worktrees or branches to narrow the output to, each by its path, its folder's name or its branch's name (default: all). A name that matches no worktree or branch is bad usage, and exits 2.
-- `--repository <checkout>`, `--repositories <file>`, `--root <dir>`, `--default-branch <branch>`: see [What the commands share](#what-the-commands-share).
+- `-C <checkout>` / `--repository <checkout>`, `--repositories <file>`, `--root <dir>`, `--default-branch <branch>`: see [What the commands share](#what-the-commands-share).
+- `--triage` (alias `--linked`): compact linked-worktree triage view omitting main worktrees and skipped manifest entries, grouped by keeping reason with ahead/behind counts against `origin/<default>`.
 - `--size`: measure each worktree's bytes on disk.
 - `--format <format>`: `text` (the default), `json` or `markdown`.
 
@@ -79,6 +80,7 @@ git-worktree-manager sweep [OPTIONS]
 - `--unattended`: the mode the hook runs a sweep in; see [The sweep](#the-sweep).
 - `--backstop`: start `sweep --unattended` detached when `last-sweep.json` is missing or older than an hour, and print one attention line when anything waits on a person.
 - `--notice`: print one attention line from `last-sweep.json` when anything waits on a person, without scanning git or starting a sweep.
+- `--unlock-merged`: release stale locks on already-merged, clean, idle linked worktrees so post-merge locked worktrees sweep in one pass (never unlocks a lock whose named PID is still alive; conflicts with `--unattended`, `--backstop`, and `--notice`).
 - `--dry-run`: change nothing, and print what would be done.
 - `--repository <checkout>`, `--repositories <file>`, `--root <dir>`, `--default-branch <branch>`.
 - `--size`: measure each worktree's bytes on disk.
@@ -93,7 +95,7 @@ git-worktree-manager new [OPTIONS] <branch>
 ```
 
 - `<branch>`: the new branch name.
-- `--from <ref>`: starting commit or ref (default: `origin/<default>`).
+- `--from <ref>` (alias `--base <ref>`): starting commit or ref (default: `origin/<default>`).
 - `--path <dir>`: worktree folder (default: `<checkout>.worktrees/<branch>`).
 - `--who <text>`: lock holder (default: `$WORKTREE_MANAGER_WHO`, `$WORKTREES_WHO`, then `$USER`).
 - `--repository <checkout>`, `--default-branch <branch>`, `--format text|json`.
@@ -115,10 +117,10 @@ Locks the worktree with `"<who> since <UTC time>"` and logs `lock`. Refuses a wo
 ### release
 
 ```text
-git-worktree-manager release [OPTIONS]
+git-worktree-manager release [OPTIONS] [worktree]
 ```
 
-- `--worktree <path>`: the worktree to unlock (default: the one the command runs in).
+- `[worktree]` / `--worktree <path>` / `--path <path>`: the worktree to unlock (default: the one the command runs in).
 - `--if-claude-agent <id>`: unlock only when the lock is Claude Code's lock for `<id>`.
 - `--by <who>`: record who released the lock in the `lock-release` log entry.
 - `--default-branch <branch>`, `--format text|json`.
@@ -552,7 +554,7 @@ One function splits a worktree's ignored entries, and both the `keep-files` test
 - **Its own:** a kept file whose bytes differ from the main checkout's copy, or that the main checkout lacks, and every nested repository.
 - **Build output:** every other ignored entry. `clean` deletes these and nothing else.
 
-The built-in keep patterns: `.env`, `.env.*`, `.envrc`, `.envrc.local`, `*.local.*`, `.claude/settings.local.json`, `.idea/`, `*.iml`, `.superpowers/`, `HANDOFF.md`, `*.tfplan`, `tfplan*`, `*.tfstate*`, `.xtdb/`, `.nrepl-port`, `*-workspace/`, `.gstack/`, `reports/`, `.worktree-keep` and `.worktreeinclude`.
+The built-in keep patterns: `.env`, `.env.*`, `.envrc`, `.envrc.local`, `*.local.*`, `.claude/settings.local.json`, `.idea/`, `*.iml`, `.superpowers/`, `HANDOFF.md`, `*.tfplan`, `tfplan*`, `*.tfstate*`, `.xtdb/`, `.nrepl-port`, `*-workspace/`, `.gstack/`, `reports/`, `.worktree-keep` and `.worktreeinclude`. On an already-merged linked worktree, a regular `.nrepl-port` file whose localhost TCP port has no listening process is treated as disposable so stale REPL port files do not keep merged worktrees indefinitely; live ports, unprobeable ports, and unmerged worktrees stay protected.
 
 ### Attention
 

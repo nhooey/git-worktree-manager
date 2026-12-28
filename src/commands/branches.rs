@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::archive;
 use crate::cli::{DefaultBranchArg, ReportFormat, ReportFormatArg, RepositoryArg};
-use crate::commands::{Status, print_json};
+use crate::commands::{Status, print_json, warn_unreadable_backup};
 use crate::locate;
 use crate::model::Oid;
 use crate::model::facts::{RefFacts, RepositoryFacts};
@@ -107,6 +107,7 @@ pub fn run(args: &Args, system: &mut impl System) -> Result<Status, Failure> {
         .first()
         .ok_or_else(|| Failure::unreadable("no repository named"))?;
     let facts = read::repository(system, target, false)?;
+    warn_unreadable_backup(system, &facts);
     let base = resolve_base(
         &facts,
         &args.remote,

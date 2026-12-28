@@ -28,6 +28,11 @@ pub struct Args {
     /// without scanning git or starting a sweep
     #[arg(long, conflicts_with_all = ["unattended", "backstop", "dry_run", "repositories", "size"])]
     pub notice: bool,
+    /// Release stale locks on already-merged, clean, idle linked worktrees
+    /// so post-merge locked worktrees sweep in one pass (never unlocks a lock
+    /// whose named PID is still alive)
+    #[arg(long, conflicts_with_all = ["unattended", "backstop", "notice"])]
+    pub unlock_merged: bool,
     #[command(flatten)]
     pub dry_run: DryRunArg,
     #[command(flatten)]
@@ -59,12 +64,15 @@ pub fn run(args: &Args, system: &mut impl System) -> Result<Status, Failure> {
         source: sweep::source(&args.repository, &args.repositories),
         default_branch: args.default_branch.default_branch.as_deref(),
         size: args.size.size,
+        distances: false,
+        unlock_merged: args.unlock_merged,
         names: &[],
     };
     let run = match args.dry_run.dry_run {
         true => sweep::dry_run(system, &request)?,
         false => sweep::sweep(system, &request, args.unattended)?,
     };
+    run.warnings.iter().for_each(|warning| system.warn(warning));
     match args.format.format {
         ReportFormat::Text => system.print(&render::text(&run.report)),
         ReportFormat::Json => print_json(system, &run.report),

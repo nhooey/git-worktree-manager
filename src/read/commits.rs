@@ -10,7 +10,7 @@ use gix::object::tree::diff::ChangeDetached;
 use jiff::Timestamp;
 
 use crate::landed::{self, Change, EntryKind, TreeEntry};
-use crate::model::facts::CommitFacts;
+use crate::model::facts::{CommitDistance, CommitFacts};
 
 /// What was read of each tip: its time and its merge base with the
 /// default branch, or why it couldn't be read.
@@ -66,6 +66,38 @@ impl Ancestry {
             time: tip.time,
             merged: self.default.map(|_| tip.base == Some(oid)),
         })
+    }
+
+    /// Commits ahead of and behind the default branch for `oid`; None without
+    /// a default branch or if the revision walk fails.
+    pub fn distance(&self, repository: &gix::Repository, oid: ObjectId) -> Option<CommitDistance> {
+        let default = self.default?;
+        if oid == default {
+            return Some(CommitDistance {
+                ahead: 0,
+                behind: 0,
+            });
+        }
+        let count = |from: ObjectId, hidden: ObjectId| -> Option<u64> {
+            repository
+                .rev_walk([from])
+                .with_hidden([hidden])
+                .all()
+                .ok()?
+                .try_fold(0u64, |acc, info| info.ok().map(|_| acc + 1))
+        };
+        let base = self.tip(oid).ok().and_then(|tip| tip.base);
+        let ahead = if base == Some(oid) {
+            0
+        } else {
+            count(oid, default)?
+        };
+        let behind = if base == Some(default) {
+            0
+        } else {
+            count(default, oid)?
+        };
+        Some(CommitDistance { ahead, behind })
     }
 
     /// Whether the default branch's tree holds every change `tip` made

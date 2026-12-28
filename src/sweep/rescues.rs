@@ -57,7 +57,7 @@ pub fn found(
         return Ok(candidates);
     }
     let tips: BTreeSet<Oid> = candidates.iter().map(|c| c.tip).collect();
-    let held: BTreeSet<Oid> = backup::read(system, backup, &tips)?
+    let held: BTreeSet<Oid> = backup::read_optional(system, backup, &tips)?
         .archives
         .iter()
         .filter(|a| a.compared == Some(true))

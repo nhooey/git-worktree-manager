@@ -13,13 +13,13 @@ pub mod survival;
 pub mod worktree;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
 
 use crate::backup;
 use crate::model::Note;
-use crate::model::facts::RepositoryFacts;
+use crate::model::facts::{RepositoryFacts, WorktreeFacts};
 use crate::model::ids::{BranchAction, ProblemCode, TestName};
 use crate::model::plan::{BranchPlan, Plan, WorktreePlan};
 use crate::model::report::DefaultRef;
@@ -188,6 +188,46 @@ fn name_archives(
             ..b
         })
         .collect()
+}
+
+/// Each locked linked worktree in `plan`/`facts` that `sweep --unlock-merged`
+/// may unlock, paired with its existing lock reason.
+pub fn unlockable_merged_worktrees(plan: &Plan, facts: &RepositoryFacts) -> Vec<(PathBuf, String)> {
+    plan.worktrees
+        .iter()
+        .filter_map(|wp| {
+            let wf = facts.worktrees.iter().find(|w| w.path == wp.path)?;
+            worktree::unlockable_merged(wp, wf)
+                .then(|| {
+                    wf.lock
+                        .as_ref()
+                        .map(|lock| (wp.path.clone(), lock.lock.reason.clone()))
+                })
+                .flatten()
+        })
+        .collect()
+}
+
+/// A copy of `facts` with locks cleared on every worktree in `paths`, used by
+/// `sweep --unlock-merged --dry-run` to preview removals without modifying git.
+pub fn facts_without_locks(facts: &RepositoryFacts, paths: &BTreeSet<PathBuf>) -> RepositoryFacts {
+    RepositoryFacts {
+        worktrees: facts
+            .worktrees
+            .iter()
+            .map(|w| {
+                if paths.contains(&w.path) {
+                    WorktreeFacts {
+                        lock: None,
+                        ..w.clone()
+                    }
+                } else {
+                    w.clone()
+                }
+            })
+            .collect(),
+        ..facts.clone()
+    }
 }
 
 /// A duration as its largest whole unit: `45s`, `59m`, `3h`, `8d`.

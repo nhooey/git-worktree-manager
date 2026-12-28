@@ -124,6 +124,17 @@ impl ResolvedWorktree {
     }
 }
 
+/// Emits a non-fatal warning when the repository's local backup could not be
+/// read (for example due to sandbox permissions) and reading degraded to local
+/// git state.
+pub fn warn_unreadable_backup(system: &mut impl System, facts: &RepositoryFacts) {
+    if let Some(detail) = &facts.backup.unreadable {
+        system.warn(&format!(
+            "backup unreadable (continuing with local git state): {detail}"
+        ));
+    }
+}
+
 /// Resolves an explicit `--worktree` path or the current directory to the
 /// owning repository's facts and matching worktree entry. Returns `Ok(None)`
 /// after warning when the path is not a registered worktree of the repository.
@@ -155,6 +166,7 @@ pub fn resolve_target_worktree(
         ..target
     };
     let facts = read::repository(system, &target, false)?;
+    warn_unreadable_backup(system, &facts);
     let Some(index) = facts.worktrees.iter().position(|w| w.path == worktree) else {
         system.warn(&format!(
             "{} is no worktree of {}",

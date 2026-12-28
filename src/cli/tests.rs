@@ -48,7 +48,13 @@ fn test_bad_usage_is_an_error() {
         &["finish", "wt", "--reason", "x"],
         &["status", "--root", "/src"],
         &["status", "--repository", "a", "--repositories", "r.json"],
+        &["status", "-C", "a", "--repositories", "r.json"],
         &["status", "--format", "yaml"],
+        &["sweep", "--unlock-merged", "--unattended"],
+        &["sweep", "--unlock-merged", "--backstop"],
+        &["sweep", "--unlock-merged", "--notice"],
+        &["release", "wt", "--path", "other"],
+        &["release", "wt", "--worktree", "other"],
         &["disk", "--format", "markdown"],
         &["env", "--shell", "zsh"],
         &["clean"],
@@ -84,6 +90,8 @@ fn test_bad_usage_is_an_error() {
 fn test_every_command_parses_with_its_options() {
     for words in [
         &["status", "fix", "main", "--size", "--format", "markdown"][..],
+        &["status", "-C", "app", "--triage", "--format", "json"],
+        &["status", "--linked", "--format", "markdown"],
         &[
             "status",
             "--repositories",
@@ -94,6 +102,10 @@ fn test_every_command_parses_with_its_options() {
             "trunk",
         ],
         &["sweep", "--unattended", "--dry-run", "--format", "json"],
+        &["sweep", "--unlock-merged", "--dry-run"],
+        &["release", "wt"],
+        &["release", "--path", "wt"],
+        &["new", "feat-base", "--base", "origin/main"],
         &[
             "new",
             "--branch",
@@ -290,7 +302,7 @@ fn test_help_and_version_print_and_succeed() {
 }
 
 #[test]
-fn test_every_option_is_long() {
+fn test_every_option_is_long_except_status_short_c() {
     fn shorts(command: &clap::Command) -> Vec<String> {
         command
             .get_arguments()
@@ -303,7 +315,7 @@ fn test_every_option_is_long() {
     }
     let mut definition = definition();
     definition.build();
-    assert_eq!(shorts(&definition), Vec::<String>::new());
+    assert_eq!(shorts(&definition), vec!["status -C".to_owned()]);
 }
 
 #[test]

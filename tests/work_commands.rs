@@ -952,3 +952,83 @@ fn test_sweep_prunes_deleted_worktree_trust_entries_preserving_parent_and_dry_ru
     assert!(codex_after.contains(&format!("[projects.\"{active_wt}\"]")));
     assert!(!codex_after.contains(&format!("[projects.\"{landed_wt}\"]")));
 }
+
+#[test]
+fn test_release_accepts_path_flag_and_positional_path_and_new_accepts_base_alias() {
+    let s = Sandbox::new();
+    let repo = s.cloned();
+    s.git(&repo, &["config", "worktreeManager.idle", "0s"]);
+
+    // `new --base <ref>` works as an alias for `--from <ref>`.
+    let created_base = s.run(
+        &[
+            "new",
+            "feat-from-base",
+            "--base",
+            "origin/main",
+            "--who",
+            "alice",
+            "--format",
+            "json",
+        ],
+        Some(&repo),
+        &[],
+    );
+    assert_eq!(
+        created_base.code, 0,
+        "{}{}",
+        created_base.stderr, created_base.stdout
+    );
+    let base_report: Value = serde_json::from_str(&created_base.stdout).expect("JSON");
+    assert_eq!(base_report["from"], "origin/main");
+    let wt_one = base_report["worktree"]
+        .as_str()
+        .expect("worktree path")
+        .to_owned();
+
+    // `release --path <dir>` unlocks the named worktree.
+    let rel_path = s.run(
+        &["release", "--path", &wt_one, "--format", "json"],
+        Some(&repo),
+        &[],
+    );
+    assert_eq!(rel_path.code, 0, "{}{}", rel_path.stderr, rel_path.stdout);
+    let rel_path_json: Value = serde_json::from_str(&rel_path.stdout).expect("JSON");
+    assert_eq!(rel_path_json["released"], true);
+    assert_eq!(rel_path_json["worktree"], wt_one.as_str());
+    assert_eq!(rel_path_json["action"], "remove");
+
+    // Positional `release <dir>` also unlocks the named worktree.
+    let created_pos = s.run(
+        &[
+            "new",
+            "feat-pos-release",
+            "--who",
+            "bob",
+            "--format",
+            "json",
+        ],
+        Some(&repo),
+        &[],
+    );
+    assert_eq!(
+        created_pos.code, 0,
+        "{}{}",
+        created_pos.stderr, created_pos.stdout
+    );
+    let wt_two = serde_json::from_str::<Value>(&created_pos.stdout).expect("JSON")["worktree"]
+        .as_str()
+        .expect("worktree path")
+        .to_owned();
+
+    let rel_pos = s.run(&["release", &wt_two, "--format", "json"], Some(&repo), &[]);
+    assert_eq!(rel_pos.code, 0, "{}{}", rel_pos.stderr, rel_pos.stdout);
+    let rel_pos_json: Value = serde_json::from_str(&rel_pos.stdout).expect("JSON");
+    assert_eq!(rel_pos_json["released"], true);
+    assert_eq!(rel_pos_json["worktree"], wt_two.as_str());
+    assert_eq!(rel_pos_json["action"], "remove");
+
+    // Passing both positional path and `--path` is a usage error (exit 2).
+    let conflict = s.run(&["release", &wt_one, "--path", &wt_two], Some(&repo), &[]);
+    assert_eq!(conflict.code, 2, "{}{}", conflict.stderr, conflict.stdout);
+}

@@ -6,13 +6,13 @@ mod branches;
 mod commits;
 mod worktrees;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::backup;
 use crate::locate::{Located, Reach, locate};
 use crate::model::Oid;
-use crate::model::facts::{DefaultFacts, RefFacts, RepositoryFacts};
+use crate::model::facts::{CommitDistance, DefaultFacts, RefFacts, RepositoryFacts};
 use crate::model::ids::{DefaultSource, ErrorCode};
 use crate::model::settings::Settings;
 use crate::names::{self, SettingKey};
@@ -63,6 +63,25 @@ pub fn repository(
     target: &Target,
     size: bool,
 ) -> Result<RepositoryFacts, Failure> {
+    repository_with_options(system, target, size, false).map(|(facts, _)| facts)
+}
+
+/// Like [`repository`], and also computes each linked worktree's ahead/behind
+/// commit distance against `origin/<default>`.
+pub fn repository_with_distances(
+    system: &impl System,
+    target: &Target,
+    size: bool,
+) -> Result<(RepositoryFacts, BTreeMap<PathBuf, CommitDistance>), Failure> {
+    repository_with_options(system, target, size, true)
+}
+
+fn repository_with_options(
+    system: &impl System,
+    target: &Target,
+    size: bool,
+    with_distances: bool,
+) -> Result<(RepositoryFacts, BTreeMap<PathBuf, CommitDistance>), Failure> {
     let common_dir = located(system, target)?.common_dir;
     let repository = open(&common_dir)?;
     let bare = repository.is_bare();
@@ -89,23 +108,38 @@ pub fn repository(
     )
     .ok_or_else(|| Failure::unreadable("HOME is unset, so the local backup has no place"))?;
     let backup_tips: BTreeSet<Oid> = commits.iter().copied().map(Oid::from).collect();
-    Ok(RepositoryFacts {
+    let worktrees = worktrees::read(
+        system,
+        &listed,
+        &common_dir,
+        main.as_deref(),
+        &ancestry,
+        size,
+    );
+    let distances = if with_distances {
+        worktrees
+            .iter()
+            .filter(|w| !w.main)
+            .filter_map(|w| {
+                let head = w.head.as_ref()?;
+                let distance = ancestry.distance(&repository, head.oid.0)?;
+                Some((w.path.clone(), distance))
+            })
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
+    let facts = RepositoryFacts {
         path: main.clone().unwrap_or_else(|| common_dir.clone()),
         bare,
-        worktrees: worktrees::read(
-            system,
-            &listed,
-            &common_dir,
-            main.as_deref(),
-            &ancestry,
-            size,
-        ),
+        worktrees,
         branches: branches::read(&repository, &tips, &ancestry)?,
         remote_refs: remote_refs(&repository).map_err(|e| failing(&common_dir)(&e))?,
-        backup: backup::read(system, &backup_path, &backup_tips)?,
+        backup: backup::read_optional(system, &backup_path, &backup_tips)?,
         default,
         common_dir,
-    })
+    };
+    Ok((facts, distances))
 }
 
 /// What `hook install` and `hook uninstall` read from the repository's git

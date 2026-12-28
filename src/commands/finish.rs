@@ -1,11 +1,12 @@
 //! `finish`: one worktree and its branch ended now, without the `idle`
 //! test, or the reasons it stays.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use crate::cli::{DefaultBranchArg, DryRunArg, Format, FormatArg};
-use crate::commands::{Status, append_event, print_json};
+use crate::commands::{Status, append_event, print_json, warn_unreadable_backup};
 use crate::locate::Reach;
 use crate::model::event::EventKind;
 use crate::model::ids::{CommandName, WorktreeAction};
@@ -139,6 +140,7 @@ pub fn run(args: &Args, system: &mut impl System) -> Result<Status, Failure> {
         }
     };
     let mut facts = crate::read::repository(system, &target, false)?;
+    warn_unreadable_backup(system, &facts);
     let abandon = args.reason.as_deref().filter(|_| args.abandon);
     if !dry_run {
         let mut reread = false;
@@ -208,6 +210,8 @@ pub fn run(args: &Args, system: &mut impl System) -> Result<Status, Failure> {
         plan,
         build_output: Vec::new(),
         rescues: Vec::new(),
+        distances: BTreeMap::new(),
+        warnings: Vec::new(),
     };
     let outcomes = match locked {
         None => sweep::nothing_done(&planned),

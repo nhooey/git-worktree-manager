@@ -3,11 +3,13 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -39,11 +41,13 @@ fn io_detail(error: &io::Error, path: &Path) -> String {
 /// A read of `path` that failed.
 fn unreadable(error: &io::Error, path: &Path) -> Failure {
     Failure::unreadable(io_detail(error, path))
+        .with_permission_denied(error.kind() == io::ErrorKind::PermissionDenied)
 }
 
 /// A change to `path` that failed.
 fn step_failed(error: &io::Error, path: &Path) -> Failure {
     Failure::step_failed(io_detail(error, path))
+        .with_permission_denied(error.kind() == io::ErrorKind::PermissionDenied)
 }
 
 fn exit_code(status: std::process::ExitStatus) -> i32 {
@@ -131,12 +135,79 @@ fn run_git(dir: &Path, args: &[OsString]) -> io::Result<Completed> {
 
 static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// Timeout for probing whether a local nREPL port is listening on loopback.
+const LOOPBACK_PROBE_TIMEOUT: Duration = Duration::from_millis(50);
+
+fn probe_loopback_addr(addr: SocketAddr) -> Result<bool, io::Error> {
+    match TcpStream::connect_timeout(&addr, LOOPBACK_PROBE_TIMEOUT) {
+        Ok(_stream) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Creates `path` and any missing ancestors without masking `EPERM`/`EACCES`
+/// as `EEXIST` (`File exists (os error 17)`).
+///
+/// `std::fs::create_dir_all` calls `mkdir(path)` first and, on `AlreadyExists`,
+/// checks `path.is_dir()`, which swallows errors from `stat(path)`. Inside a
+/// macOS sandbox, `mkdir` on an existing denied directory can return `EEXIST`
+/// while `stat` returns `EPERM`, turning `EPERM` into `File exists (os error 17)`.
+/// Checking metadata before recursing and propagating metadata errors after
+/// `AlreadyExists` preserves the underlying permission error.
+fn ensure_dir_with(
+    path: &Path,
+    is_dir: &dyn Fn(&Path) -> io::Result<bool>,
+    mkdir: &dyn Fn(&Path) -> io::Result<()>,
+) -> Result<(), (PathBuf, io::Error)> {
+    if path.as_os_str().is_empty() {
+        return Ok(());
+    }
+    match is_dir(path) {
+        Ok(true) => return Ok(()),
+        Ok(false) => {
+            return Err((
+                path.to_path_buf(),
+                io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "path exists and is not a directory",
+                ),
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err((path.to_path_buf(), error)),
+    }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        ensure_dir_with(parent, is_dir, mkdir)?;
+    }
+    match mkdir(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => match is_dir(path) {
+            Ok(true) => Ok(()),
+            Err(meta_error) if meta_error.kind() != io::ErrorKind::NotFound => {
+                Err((path.to_path_buf(), meta_error))
+            }
+            _ => Err((path.to_path_buf(), error)),
+        },
+        Err(error) => Err((path.to_path_buf(), error)),
+    }
+}
+
+fn ensure_dir(path: &Path) -> Result<(), Failure> {
+    ensure_dir_with(path, &|p| fs::metadata(p).map(|meta| meta.is_dir()), &|p| {
+        fs::create_dir(p)
+    })
+    .map_err(|(at, error)| step_failed(&error, &at))
+}
+
 fn make_parent(path: &Path) -> Result<(), Failure> {
     path.parent().map_or(Ok(()), |parent| {
         if parent.as_os_str().is_empty() {
             Ok(())
         } else {
-            fs::create_dir_all(parent).map_err(|e| step_failed(&e, parent))
+            ensure_dir(parent)
         }
     })
 }
@@ -314,6 +385,31 @@ impl System for Real {
             .flatten())
     }
 
+    fn loopback_port_listening(&self, port: u16) -> Option<bool> {
+        let v4 = SocketAddr::from(([127, 0, 0, 1], port));
+        match probe_loopback_addr(v4) {
+            Ok(true) => return Some(true),
+            Ok(false) => {}
+            Err(_) => return None,
+        }
+        let v6 = SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], port));
+        match probe_loopback_addr(v6) {
+            Ok(true) => Some(true),
+            Ok(false) => Some(false),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::AddrNotAvailable
+                        | io::ErrorKind::NetworkUnreachable
+                        | io::ErrorKind::HostUnreachable
+                ) =>
+            {
+                Some(false)
+            }
+            Err(_) => None,
+        }
+    }
+
     fn read_file(&self, path: &Path) -> Result<Option<Vec<u8>>, Failure> {
         match fs::read(path) {
             Ok(bytes) => Ok(Some(bytes)),
@@ -444,7 +540,7 @@ impl System for Real {
     }
 
     fn create_dir(&mut self, path: &Path) -> Result<(), Failure> {
-        fs::create_dir_all(path).map_err(|error| step_failed(&error, path))
+        ensure_dir(path)
     }
 
     fn copy_new(&mut self, from: &Path, to: &Path) -> Result<(), Failure> {
@@ -621,5 +717,46 @@ mod tests {
             .collect();
         entries.sort();
         assert_eq!(entries, vec!["last-sweep.json", "post-checkout"]);
+    }
+
+    #[test]
+    fn test_ensure_dir_does_not_mask_eperm_as_already_exists() {
+        // Case 1: existing directory denied by sandbox where stat returns EPERM.
+        let target = Path::new("/sandbox/denied/state");
+        let err = ensure_dir_with(target, &|_| Err(io::Error::from_raw_os_error(1)), &|_| {
+            Err(io::Error::from_raw_os_error(17))
+        })
+        .expect_err("EPERM must be preserved");
+        assert_eq!(err.0, target);
+        assert_eq!(err.1.kind(), io::ErrorKind::PermissionDenied);
+
+        // Case 2: initial metadata returns NotFound, mkdir races with EEXIST,
+        // and follow-up metadata returns EPERM.
+        let calls = std::cell::Cell::new(0u8);
+        let err = ensure_dir_with(
+            Path::new("leaf"),
+            &|_| {
+                let n = calls.get();
+                calls.set(n + 1);
+                if n == 0 {
+                    Err(io::Error::new(io::ErrorKind::NotFound, "missing"))
+                } else {
+                    Err(io::Error::from_raw_os_error(1))
+                }
+            },
+            &|_| Err(io::Error::from_raw_os_error(17)),
+        )
+        .expect_err("follow-up EPERM must not be masked by EEXIST");
+        assert_eq!(err.1.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn test_loopback_port_listening_detects_bound_and_unbound_ports() {
+        let system = Real::new(Environment::default());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let port = listener.local_addr().expect("local addr").port();
+        assert_eq!(system.loopback_port_listening(port), Some(true));
+        drop(listener);
+        assert_eq!(system.loopback_port_listening(port), Some(false));
     }
 }

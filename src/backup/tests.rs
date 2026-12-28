@@ -107,10 +107,32 @@ fn test_a_missing_backup_has_no_archives() {
         read(&system, &missing, &BTreeSet::new()),
         Ok(BackupFacts {
             path: missing,
-            archives: vec![]
+            archives: vec![],
+            unreadable: None,
         })
     );
     assert!(system.acts.is_empty());
+}
+
+#[test]
+fn test_read_optional_degrades_on_permission_denied_and_strict_read_fails() {
+    let backup = PathBuf::from("/denied/backups/git-archive/o/r.git");
+    let system = Fake::new("2026-11-19T09:12:00Z".parse().expect("a time"))
+        .with_denied_path("/denied/backups");
+
+    let err = read(&system, &backup, &BTreeSet::new()).expect_err("strict read fails");
+    assert!(err.is_permission_denied(), "{err:?}");
+
+    let degraded = read_optional(&system, &backup, &BTreeSet::new()).expect("optional degrades");
+    assert_eq!(degraded.path, backup);
+    assert!(degraded.archives.is_empty());
+    assert!(
+        degraded
+            .unreadable
+            .as_deref()
+            .is_some_and(|d| d.contains("Operation not permitted")),
+        "{degraded:?}"
+    );
 }
 
 // Comparing the archives of live tips -------------------------------------------

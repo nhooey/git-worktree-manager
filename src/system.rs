@@ -30,6 +30,7 @@ pub use real::Real;
 pub struct Failure {
     pub code: ErrorCode,
     pub detail: String,
+    pub permission_denied: bool,
 }
 
 impl Failure {
@@ -37,7 +38,22 @@ impl Failure {
         Self {
             code,
             detail: detail.into(),
+            permission_denied: false,
         }
+    }
+
+    /// Marks whether this failure stemmed from an OS permission error
+    /// (`EPERM` / `EACCES`), such as a sandbox denying access to an external path.
+    pub fn with_permission_denied(self, permission_denied: bool) -> Self {
+        Self {
+            permission_denied,
+            ..self
+        }
+    }
+
+    /// Whether this failure stemmed from an OS permission error (`EPERM` / `EACCES`).
+    pub fn is_permission_denied(&self) -> bool {
+        self.permission_denied
     }
 
     /// Something couldn't be read.
@@ -151,6 +167,11 @@ pub trait System {
     /// When process `pid` started, from `ps -o lstart= -p <pid>`; None when
     /// no such process runs.
     fn process_start(&self, pid: u32) -> Result<Option<Timestamp>, Failure>;
+
+    /// Whether a process is listening on TCP `port` on loopback (`127.0.0.1`
+    /// or `[::1]`). Returns `None` when liveness cannot be determined (for
+    /// example when a sandbox blocks socket probes), so callers fail closed.
+    fn loopback_port_listening(&self, port: u16) -> Option<bool>;
 
     /// A file's bytes; None when it doesn't exist.
     fn read_file(&self, path: &Path) -> Result<Option<Vec<u8>>, Failure>;
