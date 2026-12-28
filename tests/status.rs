@@ -746,3 +746,139 @@ fn test_status_writes_nothing() {
         }
     }
 }
+
+#[test]
+fn test_status_short_c_selects_repository() {
+    let s = Sandbox::new();
+    let c = clone(&s);
+    let via_short_c = status(&s, &["-C", &c.repo], 0);
+    let via_long = status(&s, &["--repository", &c.repo], 0);
+    assert_eq!(via_short_c["repositories"], via_long["repositories"]);
+}
+
+#[test]
+fn test_status_triage_omits_main_and_skipped_and_reports_distances() {
+    let s = Sandbox::new();
+    let repo = s.cloned();
+    s.git(&repo, &["config", "worktreeManager.idle", "0s"]);
+
+    // Advance origin/main by 1 commit after creating `behind_wt` so `behind_wt`
+    // is +0/-1 and `diverged_wt` is +2/-1.
+    let locked_merged = s.add_worktree(&repo, "locked-merged");
+    s.git(
+        &repo,
+        &[
+            "worktree",
+            "lock",
+            "--reason",
+            "alice since 2026-11-19T09:00:00Z",
+            &locked_merged,
+        ],
+    );
+    let dirty_wt = s.add_worktree(&repo, "dirty-work");
+    s.commit(&dirty_wt, "a.txt", "a\n");
+    s.commit(&dirty_wt, "b.txt", "b\n");
+    s.write(&join(&dirty_wt, "untracked.txt"), "wip\n");
+
+    let adv = s.add_worktree(&repo, "advance");
+    s.commit(&adv, "main-adv.txt", "adv\n");
+    s.git(&adv, &["push", "--quiet", "origin", "advance:main"]);
+    s.git(&repo, &["fetch", "--quiet", "origin"]);
+    s.git(&repo, &["merge", "--quiet", "--ff-only", "origin/main"]);
+    s.git(&repo, &["worktree", "remove", &adv]);
+    s.git(&repo, &["branch", "-d", "advance"]);
+
+    let manifest = join(&s.tmp, "repos.json");
+    s.write(
+        &manifest,
+        &serde_json::json!([
+            {"path": repo},
+            {"path": join(&s.tmp, "uncloned-missing")}
+        ])
+        .to_string(),
+    );
+
+    let json = status(&s, &["--triage", "--repositories", &manifest], 0);
+    assert_eq!(json["triage"], true);
+    assert_eq!(json["repositories_scanned"], 1);
+    assert_eq!(json["repositories_skipped"], 1);
+    assert_eq!(json["total_linked"], 2);
+    let groups = json["groups"].as_array().expect("groups");
+    let group_names: Vec<&str> = groups.iter().filter_map(|g| g["group"].as_str()).collect();
+    assert_eq!(group_names, ["uncommitted", "locked"]);
+
+    let dirty_entry = &groups[0]["worktrees"][0];
+    assert_eq!(dirty_entry["path"], dirty_wt.as_str());
+    assert_eq!(dirty_entry["ahead"], 2);
+    assert_eq!(dirty_entry["behind"], 1);
+
+    let locked_entry = &groups[1]["worktrees"][0];
+    assert_eq!(locked_entry["path"], locked_merged.as_str());
+    assert_eq!(locked_entry["ahead"], 0);
+    assert_eq!(locked_entry["behind"], 1);
+
+    for format in ["text", "markdown"] {
+        let ran = s.run(
+            &[
+                "status",
+                "--triage",
+                "--repositories",
+                &manifest,
+                "--format",
+                format,
+            ],
+            None,
+            &[],
+        );
+        assert_eq!(ran.code, 0, "{format}: {}", ran.stderr);
+        assert!(ran.stdout.contains("+2/-1"), "{format}: {}", ran.stdout);
+        assert!(ran.stdout.contains("+0/-1"), "{format}: {}", ran.stdout);
+        assert!(
+            !ran.stdout.contains("uncloned-missing"),
+            "{format}: {}",
+            ran.stdout
+        );
+        assert!(
+            !ran.stdout.contains("main-worktree"),
+            "{format}: {}",
+            ran.stdout
+        );
+    }
+}
+
+#[test]
+fn test_status_degrades_gracefully_when_backup_archive_path_is_unreadable() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestoreMode(PathBuf);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    let s = Sandbox::new();
+    let c = clone(&s);
+    let backup_root = PathBuf::from(join(&s.var("HOME"), "backups/git-archive"));
+    fs::create_dir_all(&backup_root).expect("backup root");
+    fs::set_permissions(&backup_root, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+    let _guard = RestoreMode(backup_root);
+
+    let ran = s.run(
+        &["status", "-C", &c.repo, "--format", "json"],
+        Some(&c.repo),
+        &[],
+    );
+    assert_eq!(ran.code, 0, "stderr={} stdout={}", ran.stderr, ran.stdout);
+    assert!(
+        ran.stderr.contains("backup unreadable"),
+        "expected warning on stderr: {}",
+        ran.stderr
+    );
+    let report: Value = serde_json::from_str(&ran.stdout).expect("valid JSON report");
+    assert_eq!(report["repositories"][0]["problem"], Value::Null);
+    assert_eq!(
+        worktree(&report["repositories"][0], &c.landed)["action"],
+        "remove"
+    );
+}

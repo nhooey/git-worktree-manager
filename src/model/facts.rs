@@ -56,6 +56,13 @@ pub struct RefFacts {
     pub oid: Oid,
 }
 
+/// Commits ahead of and behind `origin/<default>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitDistance {
+    pub ahead: u64,
+    pub behind: u64,
+}
+
 /// A commit a branch or a worktree's `HEAD` points at.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommitFacts {
@@ -140,6 +147,10 @@ pub struct BackupFacts {
     pub path: PathBuf,
     /// Every `refs/archive/*` ref in it; empty when it doesn't exist yet.
     pub archives: Vec<ArchiveFacts>,
+    /// Why the backup could not be read (e.g. sandbox permission denial),
+    /// when reading degraded gracefully to empty archives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreadable: Option<String>,
 }
 
 /// One archive ref in the backup.

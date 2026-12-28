@@ -1,7 +1,7 @@
 //! `release`: unlock a worktree and print its verdict for the next sweep.
 
 use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
@@ -18,9 +18,17 @@ use crate::system::{Failure, System, args};
 
 #[derive(clap::Args, Clone, Debug, PartialEq, Eq)]
 pub struct Args {
+    /// The worktree to release (positional; alternative to --worktree / --path)
+    #[arg(value_name = "worktree", conflicts_with = "worktree_opt")]
+    pub worktree_pos: Option<PathBuf>,
     /// The worktree to release (default: the one the command runs in)
-    #[arg(long, value_name = "path")]
-    pub worktree: Option<PathBuf>,
+    #[arg(
+        long = "worktree",
+        visible_alias = "path",
+        value_name = "path",
+        conflicts_with = "worktree_pos"
+    )]
+    pub worktree_opt: Option<PathBuf>,
     /// Release only when the lock is Claude Code's lock for this agent id
     #[arg(long, value_name = "id")]
     pub if_claude_agent: Option<String>,
@@ -31,6 +39,16 @@ pub struct Args {
     pub default_branch: DefaultBranchArg,
     #[command(flatten)]
     pub format: FormatArg,
+}
+
+impl Args {
+    /// The resolved target worktree from positional `[worktree]` or
+    /// `--worktree` / `--path`.
+    pub fn worktree(&self) -> Option<&Path> {
+        self.worktree_opt
+            .as_deref()
+            .or(self.worktree_pos.as_deref())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -105,7 +123,7 @@ pub fn render(report: &Report) -> String {
 pub fn run(args_in: &Args, system: &mut impl System) -> Result<Status, Failure> {
     let Some(resolved) = resolve_target_worktree(
         system,
-        args_in.worktree.as_deref(),
+        args_in.worktree(),
         args_in.default_branch.default_branch.as_deref(),
     )?
     else {

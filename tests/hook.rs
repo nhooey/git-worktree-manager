@@ -287,6 +287,9 @@ impl System for Broken {
     fn process_start(&self, pid: u32) -> Result<Option<Timestamp>, Failure> {
         self.fake.process_start(pid)
     }
+    fn loopback_port_listening(&self, port: u16) -> Option<bool> {
+        self.fake.loopback_port_listening(port)
+    }
     fn read_file(&self, path: &Path) -> Result<Option<Vec<u8>>, Failure> {
         self.fake.read_file(path)
     }

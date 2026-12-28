@@ -15,7 +15,7 @@ mod rescues;
 mod select;
 mod steps;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -24,7 +24,7 @@ use jiff::Timestamp;
 use crate::cli::{RepositoriesArg, RepositoryArg};
 use crate::locate::locate;
 use crate::model::Note;
-use crate::model::facts::RepositoryFacts;
+use crate::model::facts::{CommitDistance, RepositoryFacts};
 use crate::model::ids::{ArchiveState, CommandName, ErrorCode, OutcomeKind, ProblemCode};
 use crate::model::outcomes::Outcomes;
 use crate::model::plan::Plan;
@@ -51,6 +51,12 @@ pub struct Request<'a> {
     pub default_branch: Option<&'a str>,
     /// Measure each worktree's bytes on disk.
     pub size: bool,
+    /// Compute ahead/behind commit distances against `origin/<default>` for
+    /// linked worktrees (used by `status --triage`).
+    pub distances: bool,
+    /// Release stale locks on already-merged, clean, idle linked worktrees
+    /// before sweeping (`sweep --unlock-merged`).
+    pub unlock_merged: bool,
     /// The worktrees and branches to report, as a person named them;
     /// empty for all.
     pub names: &'a [String],
@@ -63,6 +69,8 @@ pub struct Request<'a> {
 pub struct Run {
     pub report: Report,
     pub unmatched: Vec<String>,
+    pub distances: BTreeMap<PathBuf, CommitDistance>,
+    pub warnings: Vec<String>,
 }
 
 /// One repository read and planned.
@@ -80,6 +88,11 @@ pub struct Planned {
     /// for a run that plans, since one that acts reads them after its
     /// deletions.
     pub rescues: Vec<RescueReport>,
+    /// Per-worktree commit distance vs `origin/<default>` when requested.
+    pub distances: BTreeMap<PathBuf, CommitDistance>,
+    /// Non-fatal warnings collected while reading (for example a sandboxed
+    /// backup or cache path that degraded gracefully).
+    pub warnings: Vec<String>,
 }
 
 /// A repository as a run found it: planned, or reported as skipped or
@@ -114,10 +127,16 @@ pub fn dry_run(system: &impl System, request: &Request<'_>) -> Result<Run, Failu
     // The rules compare file times to the instant; the report gives the
     // second.
     let now = system.now();
-    let manifest = matches!(request.source, Source::Manifest { .. });
+    let opts = FindOptions {
+        manifest: matches!(request.source, Source::Manifest { .. }),
+        size: request.size,
+        distances: request.distances,
+        unlock_merged_preview: request.unlock_merged,
+        rescues: true,
+    };
     let found = targets(system, request.source, request.default_branch)?
         .iter()
-        .map(|target| find(system, target, manifest, request.size, now, true))
+        .map(|target| find(system, target, opts, now))
         .collect::<Result<Vec<Found>, Failure>>()?;
     let names = request
         .names
@@ -144,6 +163,23 @@ pub fn dry_run(system: &impl System, request: &Request<'_>) -> Result<Run, Failu
         .filter(|name| plans.iter().all(|plan| !name.matches_any(plan)))
         .map(|name| name.text.clone())
         .collect();
+    let distances: BTreeMap<PathBuf, CommitDistance> = found
+        .iter()
+        .filter_map(|f| match f {
+            Found::Planned(p) => Some(&p.distances),
+            Found::Problem(_) => None,
+        })
+        .flat_map(|map| map.iter().map(|(k, v)| (k.clone(), *v)))
+        .collect();
+    let warnings: Vec<String> = found
+        .iter()
+        .filter_map(|f| match f {
+            Found::Planned(p) => Some(p.warnings.as_slice()),
+            Found::Problem(_) => None,
+        })
+        .flatten()
+        .cloned()
+        .collect();
     let repositories = found
         .iter()
         .filter_map(|f| match f {
@@ -167,6 +203,8 @@ pub fn dry_run(system: &impl System, request: &Request<'_>) -> Result<Run, Failu
     Ok(Run {
         report: report::run(request.command, true, to_second(now), repositories),
         unmatched,
+        distances,
+        warnings,
     })
 }
 
@@ -218,16 +256,23 @@ pub fn state_dir(system: &impl System, common_dir: &Path) -> Result<PathBuf, Fai
         .ok_or_else(|| Failure::unreadable("HOME is unset, so the state folder has no place"))
 }
 
+#[derive(Clone, Copy)]
+struct FindOptions {
+    manifest: bool,
+    size: bool,
+    distances: bool,
+    unlock_merged_preview: bool,
+    rescues: bool,
+}
+
 /// The repository at `target`, read and planned at `now`, with the
-/// rescues a sweep would make now when `rescues` is set. Outside a
-/// repository it fails, unless `manifest` named it, when it is skipped.
+/// rescues a sweep would make now when `opts.rescues` is set. Outside a
+/// repository it fails, unless `opts.manifest` named it, when it is skipped.
 fn find(
     system: &impl System,
     target: &Target,
-    manifest: bool,
-    size: bool,
+    opts: FindOptions,
     now: Timestamp,
-    rescues: bool,
 ) -> Result<Found, Failure> {
     let problem = |code, failure: Failure| {
         Found::Problem(Box::new(report::problem(
@@ -235,36 +280,86 @@ fn find(
             Note::new(code, failure.detail),
         )))
     };
-    let read = crate::read::repository(system, target, size).and_then(|facts| {
-        crate::read::settings(&facts.common_dir).map(|settings| (facts, settings))
+    let read = if opts.distances {
+        crate::read::repository_with_distances(system, target, opts.size)
+    } else {
+        crate::read::repository(system, target, opts.size).map(|facts| (facts, BTreeMap::new()))
+    }
+    .and_then(|(facts, distances)| {
+        crate::read::settings(&facts.common_dir).map(|settings| (facts, settings, distances))
     });
-    let (facts, settings) = match read {
+    let (facts, settings, distances) = match read {
         Ok(read) => read,
         Err(failure) => {
-            let found = report::problem(&target.path, report::read_problem(failure, manifest)?);
+            let found =
+                report::problem(&target.path, report::read_problem(failure, opts.manifest)?);
             return Ok(Found::Problem(Box::new(found)));
         }
     };
-    let plan = rules::prune::keep_unreadable_heads(rules::plan(&facts, &settings, now), &facts);
-    let head_archives = rules::prune::prune_archives(&plan, &facts, now);
-    let extras = build_output_of(system, &facts, &plan).and_then(|build_output| {
-        let rescued = match rescues {
-            true => planned_rescues(system, &facts, &plan, &head_archives, now)?,
-            false => Vec::new(),
-        };
-        Ok((build_output, rescued))
-    });
-    match extras {
-        Ok((build_output, rescues)) => Ok(Found::Planned(Box::new(Planned {
-            facts,
-            settings,
-            plan,
-            head_archives,
-            build_output,
-            rescues,
-        }))),
-        Err(failure) => Ok(problem(ProblemCode::Unreadable, failure)),
+    let mut warnings = Vec::new();
+    if let Some(detail) = &facts.backup.unreadable {
+        warnings.push(format!(
+            "backup unreadable (continuing with local git state): {detail}"
+        ));
     }
+    let initial_plan =
+        rules::prune::keep_unreadable_heads(rules::plan(&facts, &settings, now), &facts);
+    let (facts, plan) = if opts.unlock_merged_preview {
+        let unlockable: BTreeSet<PathBuf> =
+            rules::unlockable_merged_worktrees(&initial_plan, &facts)
+                .into_iter()
+                .map(|(path, _)| path)
+                .collect();
+        if unlockable.is_empty() {
+            (facts, initial_plan)
+        } else {
+            let preview_facts = rules::facts_without_locks(&facts, &unlockable);
+            let preview_plan = rules::prune::keep_unreadable_heads(
+                rules::plan(&preview_facts, &settings, now),
+                &preview_facts,
+            );
+            (preview_facts, preview_plan)
+        }
+    } else {
+        (facts, initial_plan)
+    };
+    let head_archives = rules::prune::prune_archives(&plan, &facts, now);
+    let build_output = match build_output_of(system, &facts, &plan) {
+        Ok(items) => items,
+        Err(failure) if failure.is_permission_denied() => {
+            warnings.push(format!(
+                "build root unreadable (skipping orphaned build output): {}",
+                failure.detail
+            ));
+            Vec::new()
+        }
+        Err(failure) => return Ok(problem(ProblemCode::Unreadable, failure)),
+    };
+    let rescues = if opts.rescues {
+        match planned_rescues(system, &facts, &plan, &head_archives, now) {
+            Ok(items) => items,
+            Err(failure) if failure.is_permission_denied() => {
+                warnings.push(format!(
+                    "state log unreadable (skipping rescue check): {}",
+                    failure.detail
+                ));
+                Vec::new()
+            }
+            Err(failure) => return Ok(problem(ProblemCode::Unreadable, failure)),
+        }
+    } else {
+        Vec::new()
+    };
+    Ok(Found::Planned(Box::new(Planned {
+        facts,
+        settings,
+        plan,
+        head_archives,
+        build_output,
+        rescues,
+        distances,
+        warnings,
+    })))
 }
 
 /// The orphaned build output under the repository's build root, if it has
@@ -360,13 +455,24 @@ pub fn sweep(
     let manifest = matches!(request.source, Source::Manifest { .. });
     let swept: Vec<Swept> = targets(system, request.source, request.default_branch)?
         .iter()
-        .map(|target| sweep_target(system, target, manifest, request.size, unattended))
+        .map(|target| {
+            sweep_target(
+                system,
+                target,
+                manifest,
+                request.size,
+                unattended,
+                request.unlock_merged,
+            )
+        })
         .collect::<Result<_, Failure>>()?;
     let planned_only = swept.iter().map(|s| s.did).max() == Some(Did::Planned);
     let repositories = swept.into_iter().map(|s| s.report).collect();
     Ok(Run {
         report: report::run(request.command, planned_only, to_second(now), repositories),
         unmatched: Vec::new(),
+        distances: BTreeMap::new(),
+        warnings: Vec::new(),
     })
 }
 
@@ -413,6 +519,7 @@ fn sweep_target(
     manifest: bool,
     size: bool,
     unattended: bool,
+    unlock_merged: bool,
 ) -> Result<Swept, Failure> {
     let problem = |code, detail: String| Swept {
         report: report::problem(&target.path, Note::new(code, detail)),
@@ -452,6 +559,7 @@ fn sweep_target(
         manifest,
         size,
         unattended,
+        unlock_merged,
         common_dir: &common_dir,
         state: &state,
     };
@@ -536,6 +644,7 @@ struct Round<'a> {
     manifest: bool,
     size: bool,
     unattended: bool,
+    unlock_merged: bool,
     common_dir: &'a Path,
     state: &'a Path,
 }
@@ -591,6 +700,52 @@ fn rounds(
     }
 }
 
+/// Unlocks each already-merged, clean, idle linked worktree in `unlockable`
+/// and records a `lock-release` event in the repository log. Returns `true` if
+/// at least one worktree was unlocked.
+fn unlock_merged_worktrees(
+    system: &mut impl System,
+    facts: &RepositoryFacts,
+    unlockable: &[(PathBuf, String)],
+) -> bool {
+    let mut unlocked_any = false;
+    for (worktree, reason) in unlockable {
+        match system.git_act(
+            &facts.path,
+            &args([
+                OsStr::new("worktree"),
+                OsStr::new("unlock"),
+                worktree.as_os_str(),
+            ]),
+        ) {
+            Ok(done) if done.success() => {
+                crate::commands::append_event(
+                    system,
+                    &facts.common_dir,
+                    crate::model::event::EventKind::LockRelease {
+                        worktree: worktree.clone(),
+                        previous_reason: Some(reason.clone()),
+                        by: Some("sweep --unlock-merged".to_owned()),
+                    },
+                );
+                unlocked_any = true;
+            }
+            Ok(done) => system.warn(&format!(
+                "unlocking merged worktree {} failed (exit {}): {}",
+                worktree.display(),
+                done.code,
+                done.stderr.trim()
+            )),
+            Err(failure) => system.warn(&format!(
+                "unlocking merged worktree {} failed: {}",
+                worktree.display(),
+                failure.detail
+            )),
+        }
+    }
+    unlocked_any
+}
+
 /// One round: the repository read and planned, and the plan carried out,
 /// or under `--unattended` without `worktreeManager.unattended=sweep`,
 /// only planned.
@@ -598,12 +753,31 @@ fn once(system: &mut impl System, round: &Round<'_>, now: Timestamp) -> Result<S
     let acts = !round.unattended
         || crate::read::settings(round.common_dir)
             .is_ok_and(|settings| settings.unattended == Unattended::Sweep);
-    match find(system, round.target, round.manifest, round.size, now, !acts)? {
+    let opts = FindOptions {
+        manifest: round.manifest,
+        size: round.size,
+        distances: false,
+        unlock_merged_preview: false,
+        rescues: !acts,
+    };
+    let found = match find(system, round.target, opts, now)? {
+        Found::Planned(planned) if acts && round.unlock_merged => {
+            let unlockable = rules::unlockable_merged_worktrees(&planned.plan, &planned.facts);
+            if unlock_merged_worktrees(system, &planned.facts, &unlockable) {
+                find(system, round.target, opts, now)?
+            } else {
+                Found::Planned(planned)
+            }
+        }
+        other => other,
+    };
+    match found {
         Found::Problem(report) => Ok(Swept {
             report: *report,
             did: Did::Nothing,
         }),
         Found::Planned(planned) if acts => {
+            planned.warnings.iter().for_each(|w| system.warn(w));
             let build_root = names::build_root(system.environment(), &planned.facts.common_dir);
             let acting = Acting {
                 target: round.target,
@@ -619,9 +793,12 @@ fn once(system: &mut impl System, round: &Round<'_>, now: Timestamp) -> Result<S
                 did: Did::Acted,
             })
         }
-        Found::Planned(planned) => Ok(Swept {
-            report: report::of(&planned.plan, &nothing_done(&planned)),
-            did: Did::Planned,
-        }),
+        Found::Planned(planned) => {
+            planned.warnings.iter().for_each(|w| system.warn(w));
+            Ok(Swept {
+                report: report::of(&planned.plan, &nothing_done(&planned)),
+                did: Did::Planned,
+            })
+        }
     }
 }

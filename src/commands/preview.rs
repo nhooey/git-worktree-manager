@@ -11,7 +11,7 @@ static FETCH_SEQ: AtomicU64 = AtomicU64::new(0);
 
 use crate::cli::{DefaultBranchArg, Format, FormatArg, RepositoryArg};
 use crate::commands::new::default_path;
-use crate::commands::{Status, append_event, print_json, resolve_who};
+use crate::commands::{Status, append_event, print_json, resolve_who, warn_unreadable_backup};
 use crate::locate::Reach;
 use crate::lock;
 use crate::model::Oid;
@@ -199,6 +199,7 @@ pub fn run(args_in: &Args, system: &mut impl System) -> Result<Status, Failure> 
         ..target
     };
     let facts = read::repository(system, &target, false)?;
+    warn_unreadable_backup(system, &facts);
 
     if let Some(wt) = facts
         .worktrees

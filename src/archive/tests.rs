@@ -104,6 +104,7 @@ fn test_unarchived_is_every_unmerged_branch_the_backup_lacks() {
                 ),
                 checked("refs/archive/unchecked/2026-11-01T000000Z", oid('f'), None),
             ],
+            unreadable: None,
         },
     };
     assert_eq!(

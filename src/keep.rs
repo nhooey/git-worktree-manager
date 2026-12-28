@@ -135,6 +135,30 @@ pub struct Split {
     pub build_output: Vec<PathBuf>,
 }
 
+/// Parses the TCP port number stored in a `.nrepl-port` file.
+/// Accepts trimmed ASCII decimal digits in `1..=65535`; returns `None` for
+/// zero, empty, non-UTF-8, or non-numeric contents so callers fail closed.
+pub fn parse_nrepl_port(bytes: &[u8]) -> Option<u16> {
+    let text = std::str::from_utf8(bytes).ok()?.trim();
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<u16>().ok().filter(|&port| port > 0)
+}
+
+/// Whether `path`'s file name is `.nrepl-port` (folding ASCII case when
+/// `ignore_case` is set).
+pub fn is_nrepl_port_file(path: &Path, ignore_case: bool) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if ignore_case {
+        name.eq_ignore_ascii_case(".nrepl-port")
+    } else {
+        name == ".nrepl-port"
+    }
+}
+
 /// Splits `entries` by `patterns`. `same_as_main` says whether a kept file
 /// or link is byte for byte the main checkout's copy at the same path; it
 /// is asked about kept entries only.

@@ -153,3 +153,26 @@ fn test_read_patterns_takes_each_file_from_the_worktree_or_else_the_main_checkou
     assert!(is_kept(&patterns, &file("wt-include")));
     assert!(!is_kept(&patterns, &file("main-include")));
 }
+
+#[test]
+fn test_parse_nrepl_port_accepts_valid_ports_and_rejects_noise() {
+    assert_eq!(parse_nrepl_port(b"7888\n"), Some(7888));
+    assert_eq!(parse_nrepl_port(b"  54321 \r\n"), Some(54321));
+    assert_eq!(parse_nrepl_port(b"1"), Some(1));
+    assert_eq!(parse_nrepl_port(b"65535"), Some(65535));
+    assert_eq!(parse_nrepl_port(b"0\n"), None);
+    assert_eq!(parse_nrepl_port(b"65536\n"), None);
+    assert_eq!(parse_nrepl_port(b"-1\n"), None);
+    assert_eq!(parse_nrepl_port(b"7888 extra\n"), None);
+    assert_eq!(parse_nrepl_port(b""), None);
+    assert_eq!(parse_nrepl_port(&[0xff, 0xfe]), None);
+}
+
+#[test]
+fn test_is_nrepl_port_file_respects_ignore_case() {
+    assert!(is_nrepl_port_file(Path::new(".nrepl-port"), false));
+    assert!(is_nrepl_port_file(Path::new("sub/.nrepl-port"), false));
+    assert!(!is_nrepl_port_file(Path::new(".NREPL-PORT"), false));
+    assert!(is_nrepl_port_file(Path::new(".NREPL-PORT"), true));
+    assert!(!is_nrepl_port_file(Path::new(".env"), true));
+}

@@ -157,12 +157,34 @@ pub fn read(
         return Ok(BackupFacts {
             path: path.to_owned(),
             archives: Vec::new(),
+            unreadable: None,
         });
     }
     Ok(BackupFacts {
         path: path.to_owned(),
         archives: check(system, path, archive_refs(path)?, tips)?,
+        unreadable: None,
     })
+}
+
+/// Like [`read`], but degrades gracefully to empty archives with
+/// [`BackupFacts::unreadable`] populated when the backup path cannot be read
+/// due to an OS permission error (`EPERM` / `EACCES`, such as a sandbox).
+/// Non-permission errors (for example a corrupt backup) still fail.
+pub fn read_optional(
+    system: &impl System,
+    path: &Path,
+    tips: &BTreeSet<Oid>,
+) -> Result<BackupFacts, Failure> {
+    match read(system, path, tips) {
+        Ok(facts) => Ok(facts),
+        Err(failure) if failure.is_permission_denied() => Ok(BackupFacts {
+            path: path.to_owned(),
+            archives: Vec::new(),
+            unreadable: Some(failure.detail),
+        }),
+        Err(failure) => Err(failure),
+    }
 }
 
 /// `archives` with `compared` set on each whose oid is in `tips`: `git
@@ -261,10 +283,26 @@ fn complete(system: &impl System, backup: &Path, oids: &[Oid]) -> Result<BTreeSe
         .collect()
 }
 
+fn is_permission_denied_err(mut error: &(dyn std::error::Error + 'static)) -> bool {
+    loop {
+        if let Some(io_error) = error.downcast_ref::<std::io::Error>()
+            && io_error.kind() == std::io::ErrorKind::PermissionDenied
+        {
+            return true;
+        }
+        match error.source() {
+            Some(source) => error = source,
+            None => return false,
+        }
+    }
+}
+
 /// The archive refs in the backup at `path`, through gitoxide.
 fn archive_refs(path: &Path) -> Result<Vec<ArchiveFacts>, Failure> {
-    let failed =
-        |error: &dyn std::fmt::Display| Failure::unreadable(format!("{}: {error}", path.display()));
+    let failed = |error: &(dyn std::error::Error + 'static)| {
+        Failure::unreadable(format!("{}: {error}", path.display()))
+            .with_permission_denied(is_permission_denied_err(error))
+    };
     let repository = crate::locate::open(path).map_err(|e| failed(&e))?;
     let references = repository.references().map_err(|e| failed(&e))?;
     references

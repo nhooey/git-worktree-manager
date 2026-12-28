@@ -228,6 +228,20 @@ pub fn passed(tests: &[TestResult], name: TestName) -> bool {
     tests.iter().any(|t| t.name == name && t.ok)
 }
 
+/// Whether a locked linked worktree is eligible for `sweep --unlock-merged`:
+/// its `HEAD` is ancestor-merged into `origin/<default>`, every worktree test
+/// other than `unlocked` passes (working, linked, default branch known, clean,
+/// no kept files of its own, idle), and its lock does not name a live process.
+pub fn unlockable_merged(plan: &WorktreePlan, facts: &WorktreeFacts) -> bool {
+    facts.lock.is_some()
+        && plan.lock.as_ref().and_then(|l| l.alive) != Some(true)
+        && facts.head.as_ref().and_then(|h| h.merged) == Some(true)
+        && plan
+            .tests
+            .iter()
+            .all(|test| test.name == TestName::Unlocked || test.ok)
+}
+
 pub struct WorktreeRule {
     pub id: RuleId,
     /// When it applies, in the node's words.

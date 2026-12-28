@@ -70,6 +70,7 @@ fn repository() -> RepositoryFacts {
         backup: BackupFacts {
             path: "/b/repo.git".into(),
             archives: Vec::new(),
+            unreadable: None,
         },
     }
 }
@@ -392,6 +393,7 @@ fn test_where_a_tip_survives() {
                 archive("old", 'a', None),
                 archive("bad", 'a', Some(false)),
             ],
+            unreadable: None,
         },
         ..with(
             vec![],
@@ -426,6 +428,7 @@ fn test_archive_then_delete_names_the_archive_unless_the_tip_is_archived() {
             backup: BackupFacts {
                 path: "/b/repo.git".into(),
                 archives,
+                unreadable: None,
             },
             remote_refs: if remote {
                 vec![RefFacts {
@@ -478,6 +481,7 @@ fn test_archive_names_are_unique() {
         backup: BackupFacts {
             path: "/b/repo.git".into(),
             archives: vec![taken],
+            unreadable: None,
         },
         ..with(vec![], vec![branch("preview/x"), branch("preview/y")])
     };
@@ -816,6 +820,7 @@ fn test_a_merged_or_archived_head_is_pruned_with_no_archive() {
         backup: BackupFacts {
             path: "/b/repo.git".into(),
             archives: vec![archive("old", 'a', Some(true))],
+            unreadable: None,
         },
         ..with(vec![gone_detached("loose", 'a', Some(false))], vec![])
     };
@@ -866,6 +871,7 @@ fn test_a_prune_archive_is_its_branch_s_and_one_per_commit() {
         backup: BackupFacts {
             path: "/b/repo.git".into(),
             archives: vec![taken],
+            unreadable: None,
         },
         ..with(
             vec![
@@ -1094,6 +1100,7 @@ fn test_branch_attention() {
         backup: BackupFacts {
             path: "/b/repo.git".into(),
             archives: vec![archive("preview/x", 'a', Some(false))],
+            unreadable: None,
         },
         ..with(vec![], vec![branch("preview/x")])
     };
@@ -1550,6 +1557,7 @@ fn generated(seed: u64) -> RepositoryFacts {
                 pick(seed, 4, &digits),
                 pick(seed, 5, &[None, Some(true), Some(false)]),
             )],
+            unreadable: None,
         },
         ..repository()
     };
@@ -1793,4 +1801,80 @@ fn test_rules_text_follows_the_node() {
     ] {
         assert!(text.lines().any(|l| l == line), "{line}\n\n{text}");
     }
+}
+
+#[test]
+fn test_unlockable_merged_requires_merged_clean_idle_and_not_live_pid() {
+    let stale_lock = LockFacts {
+        lock: lock::parse("alice since 2026-11-19T06:00:00Z", &TimeZone::UTC),
+        written: Some(ago(3)),
+        process_start: None,
+    };
+    let dead_pid_lock = LockFacts {
+        lock: lock::parse(
+            "claude agent a1 (pid 4242 start 2026-11-19T06:00:00Z)",
+            &TimeZone::UTC,
+        ),
+        written: Some(ago(3)),
+        process_start: None,
+    };
+    let live_pid_lock = LockFacts {
+        lock: lock::parse(
+            "claude agent a2 (pid 4242 start 2026-11-19T06:00:00Z)",
+            &TimeZone::UTC,
+        ),
+        written: Some(ago(3)),
+        process_start: Some("2026-11-19T06:00:00Z".parse().expect("time")),
+    };
+
+    let facts = with(
+        vec![
+            WorktreeFacts {
+                lock: Some(stale_lock.clone()),
+                ..worktree("merged-stale")
+            },
+            WorktreeFacts {
+                lock: Some(dead_pid_lock),
+                ..worktree("merged-dead-pid")
+            },
+            WorktreeFacts {
+                lock: Some(live_pid_lock),
+                ..worktree("merged-live-pid")
+            },
+            WorktreeFacts {
+                lock: Some(stale_lock.clone()),
+                head: Some(commit('b', Some(false))),
+                ..worktree("unmerged-locked")
+            },
+            WorktreeFacts {
+                lock: Some(stale_lock.clone()),
+                uncommitted: vec!["dirty.txt".into()],
+                ..worktree("dirty-locked")
+            },
+            WorktreeFacts {
+                lock: Some(stale_lock.clone()),
+                own_files: vec![".env".into()],
+                ..worktree("kept-file-locked")
+            },
+            WorktreeFacts {
+                lock: Some(stale_lock),
+                changed: Some(now()),
+                ..worktree("busy-locked")
+            },
+            worktree("already-unlocked"),
+        ],
+        vec![],
+    );
+    let planned = plan(&facts);
+    let unlockable: Vec<PathBuf> = rules::unlockable_merged_worktrees(&planned, &facts)
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(
+        unlockable,
+        vec![
+            worktree_path("merged-stale"),
+            worktree_path("merged-dead-pid"),
+        ]
+    );
 }

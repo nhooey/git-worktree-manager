@@ -1057,3 +1057,163 @@ fn test_an_acting_sweep_outside_a_repository_prints_nothing_and_exits_1() {
         }
     }
 }
+
+// --unlock-merged and dead .nrepl-port --------------------------------------------------------
+
+#[test]
+fn test_sweep_unlock_merged_releases_stale_merged_locks_and_keeps_active_or_unmerged() {
+    let s = Sandbox::new();
+    let repo = clone(&s);
+
+    // 1. Merged, clean, idle, stale lock (no PID): unlocked and removed in one pass.
+    let merged_stale = s.add_worktree(&repo, "merged-stale");
+    s.git(
+        &repo,
+        &[
+            "worktree",
+            "lock",
+            "--reason",
+            "alice since 2026-11-19T09:00:00Z",
+            &merged_stale,
+        ],
+    );
+
+    // 2. Merged, clean, idle, dead PID lock: unlocked and removed in one pass.
+    let merged_dead_pid = s.add_worktree(&repo, "merged-dead-pid");
+    s.git(
+        &repo,
+        &[
+            "worktree",
+            "lock",
+            "--reason",
+            "claude agent a1 (pid 2147483646 start Thu Nov 19 09:00:00 2026)",
+            &merged_dead_pid,
+        ],
+    );
+
+    // 3. Unmerged locked worktree: MUST stay locked and kept.
+    let unmerged_locked = s.add_worktree(&repo, "unmerged-locked");
+    s.commit(&unmerged_locked, "wip.txt", "wip\n");
+    s.git(
+        &repo,
+        &[
+            "worktree",
+            "lock",
+            "--reason",
+            "alice since 2026-11-19T09:00:00Z",
+            &unmerged_locked,
+        ],
+    );
+
+    // 4. Merged dirty locked worktree: MUST stay locked and kept.
+    let dirty_locked = s.add_worktree(&repo, "dirty-locked");
+    s.write(&join(&dirty_locked, "dirty.txt"), "unsaved\n");
+    s.git(
+        &repo,
+        &[
+            "worktree",
+            "lock",
+            "--reason",
+            "alice since 2026-11-19T09:00:00Z",
+            &dirty_locked,
+        ],
+    );
+
+    // 5. Merged worktree locked by a LIVE process (our own pid with no start time):
+    //    MUST stay locked and kept.
+    let live_locked = s.add_worktree(&repo, "live-locked");
+    let live_reason = format!("held by pid {}", std::process::id());
+    s.git(
+        &repo,
+        &["worktree", "lock", "--reason", &live_reason, &live_locked],
+    );
+
+    // Dry run previews removing merged_stale and merged_dead_pid without unlocking anything.
+    let before = s.snapshot(&repo);
+    let preview = sweep(&s, &repo, &["--unlock-merged", "--dry-run"], 0);
+    assert_eq!(s.snapshot(&repo), before, "dry-run must not unlock");
+    assert_eq!(worktree(&preview, &merged_stale)["action"], "remove");
+    assert_eq!(worktree(&preview, &merged_dead_pid)["action"], "remove");
+    assert_eq!(worktree(&preview, &unmerged_locked)["action"], "keep");
+    assert_eq!(worktree(&preview, &dirty_locked)["action"], "keep");
+    assert_eq!(worktree(&preview, &live_locked)["action"], "keep");
+
+    // Live run unlocks and removes merged_stale and merged_dead_pid in one pass.
+    let swept = sweep(&s, &repo, &["--unlock-merged"], 0);
+    assert_eq!(worktree(&swept, &merged_stale)["outcome"], "done");
+    assert_eq!(worktree(&swept, &merged_dead_pid)["outcome"], "done");
+    assert!(!exists(&merged_stale));
+    assert!(!exists(&merged_dead_pid));
+    assert!(exists(&unmerged_locked));
+    assert!(exists(&dirty_locked));
+    assert!(exists(&live_locked));
+
+    // Verify lock-release events were logged for the unlocked worktrees.
+    let events_text = sandbox::read(&state(&s, &repo).join("events.jsonl").to_string_lossy());
+    assert!(
+        events_text.contains("lock-release") && events_text.contains("sweep --unlock-merged"),
+        "{events_text}"
+    );
+}
+
+#[test]
+fn test_dead_nrepl_port_is_disposable_on_merged_worktree_while_live_or_unmerged_stays() {
+    let s = Sandbox::new();
+    let repo = clone(&s);
+    // Ignore `.nrepl-port` so it is classified by keep patterns rather than uncommitted.
+    s.write(&join(&repo, ".git/info/exclude"), ".nrepl-port\n");
+
+    // Find an unused localhost port by binding and immediately dropping a listener.
+    let dead_port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind dead port");
+        l.local_addr().expect("addr").port()
+    };
+    // Keep a live TCP listener bound for the live-port worktree.
+    let live_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind live port");
+    let live_port = live_listener.local_addr().expect("addr").port();
+
+    // 1. Merged worktree with dead `.nrepl-port`: disposable -> swept cleanly.
+    let merged_dead = s.add_worktree(&repo, "merged-dead-nrepl");
+    s.write(
+        &join(&merged_dead, ".nrepl-port"),
+        &format!("{dead_port}\n"),
+    );
+
+    // 2. Merged worktree with LIVE `.nrepl-port`: kept via keep-pattern-files.
+    let merged_live = s.add_worktree(&repo, "merged-live-nrepl");
+    s.write(
+        &join(&merged_live, ".nrepl-port"),
+        &format!("{live_port}\n"),
+    );
+
+    // 3. Unmerged worktree with dead `.nrepl-port`: kept (not-landed AND keep-pattern-files).
+    let unmerged_dead = s.add_worktree(&repo, "unmerged-dead-nrepl");
+    s.commit(&unmerged_dead, "wip.txt", "wip\n");
+    s.write(
+        &join(&unmerged_dead, ".nrepl-port"),
+        &format!("{dead_port}\n"),
+    );
+
+    let report = sweep(&s, &repo, &[], 0);
+    assert_eq!(worktree(&report, &merged_dead)["action"], "remove");
+    assert_eq!(worktree(&report, &merged_dead)["outcome"], "done");
+    assert!(!exists(&merged_dead));
+
+    let kept_live = worktree(&report, &merged_live);
+    assert_eq!(kept_live["action"], "keep");
+    assert!(
+        codes(&kept_live["reasons"]).contains(&"keep-pattern-files"),
+        "{kept_live:#}"
+    );
+    assert!(exists(&merged_live));
+
+    let kept_unmerged = worktree(&report, &unmerged_dead);
+    assert_eq!(kept_unmerged["action"], "keep");
+    assert!(
+        codes(&kept_unmerged["reasons"]).contains(&"keep-pattern-files"),
+        "{kept_unmerged:#}"
+    );
+    assert!(exists(&unmerged_dead));
+
+    drop(live_listener);
+}

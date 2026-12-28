@@ -1,6 +1,6 @@
-//! The command line: every command, long options only, and no
-//! abbreviations. Each command's own arguments are in its module under
-//! `commands`; the options several share are here.
+//! The command line: every command, long options only (except `status -C`
+//! matching `git -C`), and no abbreviations. Each command's own arguments are
+//! in its module under `commands`; the options several share are here.
 
 use std::ffi::OsString;
 use std::path::PathBuf;

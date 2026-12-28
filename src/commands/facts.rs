@@ -3,7 +3,7 @@
 use serde::Serialize;
 
 use crate::cli::{DefaultBranchArg, FormatArg, RepositoryArg, SizeArg};
-use crate::commands::{Status, print_json};
+use crate::commands::{Status, print_json, warn_unreadable_backup};
 use crate::model::facts::RepositoryFacts;
 use crate::model::ids::CommandName;
 use crate::model::report::SCHEMA;
@@ -49,6 +49,7 @@ pub fn run(args: &Args, system: &mut impl System) -> Result<Status, Failure> {
     .iter()
     .map(|target| {
         let facts = read::repository(system, target, args.size.size)?;
+        warn_unreadable_backup(system, &facts);
         Ok(Printed {
             schema: SCHEMA,
             command: CommandName::Facts,

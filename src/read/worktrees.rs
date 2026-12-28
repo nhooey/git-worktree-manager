@@ -178,10 +178,12 @@ fn worktree(
         .map(|error| format!("its record of its folder can't be read: {error}"));
     let opened = folder.then(|| working(&real, &listed.git_dir, common_dir));
     let working = opened.as_ref().and_then(|opened| opened.as_ref().ok());
+    let head = listed.head.and_then(|oid| ancestry.commit(oid).ok());
+    let head_merged = head.as_ref().and_then(|h| h.merged) == Some(true);
     let uncommitted = working.map(|opened| uncommitted(opened).map_err(|e| e.to_string()));
     let own_files = working
         .filter(|_| !listed.main)
-        .map(|opened| own_files(system, opened, &real, main));
+        .map(|opened| own_files(system, opened, &real, main, head_merged));
     let broken = unreadable
         .into_iter()
         .chain(
@@ -210,7 +212,7 @@ fn worktree(
         folder,
         broken,
         branch: listed.branch.clone(),
-        head: listed.head.and_then(|oid| ancestry.commit(oid).ok()),
+        head,
         lock: listed
             .lock
             .as_deref()
@@ -272,12 +274,15 @@ fn lock(system: &impl System, git_dir: &Path, reason: &str) -> LockFacts {
 }
 
 /// The kept files of a linked worktree that the main checkout lacks or
-/// holds otherwise.
+/// holds otherwise. On an already-merged worktree, a regular `.nrepl-port`
+/// file whose localhost port has no listening process is treated as
+/// disposable rather than keeping the worktree indefinitely.
 fn own_files(
     system: &impl System,
     opened: &gix::Repository,
     folder: &Path,
     main: Option<&Path>,
+    head_merged: bool,
 ) -> Result<Vec<PathBuf>, String> {
     let ignore_case = opened
         .filesystem_options()
@@ -287,8 +292,30 @@ fn own_files(
     let patterns = keep::read_patterns(system, folder, main, ignore_case).map_err(|e| e.detail)?;
     Ok(keep::split(&entries, &patterns, |entry| {
         main.is_some_and(|main| same(system, folder, main, entry))
+            || (head_merged && is_dead_nrepl_port(system, folder, entry, ignore_case))
     })
     .own)
+}
+
+/// Whether `entry` is a regular `.nrepl-port` file pointing at a loopback TCP
+/// port with nothing listening. Fails closed (`false`) for symlinks,
+/// unparseable contents, live servers, or blocked socket probes.
+fn is_dead_nrepl_port(
+    system: &impl System,
+    folder: &Path,
+    entry: &Ignored,
+    ignore_case: bool,
+) -> bool {
+    if entry.kind != IgnoredKind::File || !keep::is_nrepl_port_file(&entry.path, ignore_case) {
+        return false;
+    }
+    let Ok(Some(bytes)) = system.read_file(&folder.join(&entry.path)) else {
+        return false;
+    };
+    let Some(port) = keep::parse_nrepl_port(&bytes) else {
+        return false;
+    };
+    system.loopback_port_listening(port) == Some(false)
 }
 
 /// Whether the main checkout holds `entry` alike: a file with the same
@@ -461,5 +488,41 @@ mod tests {
             4 + 2 + "/elsewhere".len() as u64
         );
         assert_eq!(bytes(&system, Path::new("/nowhere")), 0);
+    }
+
+    #[test]
+    fn test_is_dead_nrepl_port_disposes_only_confirmed_dead_regular_port_files() {
+        let entry = Ignored {
+            path: ".nrepl-port".into(),
+            kind: IgnoredKind::File,
+        };
+        let dead = system().with_file("/wt/.nrepl-port", "7888\n");
+        assert!(is_dead_nrepl_port(&dead, Path::new("/wt"), &entry, false));
+
+        let live = system()
+            .with_file("/wt/.nrepl-port", "7888\n")
+            .with_listening_port(7888);
+        assert!(!is_dead_nrepl_port(&live, Path::new("/wt"), &entry, false));
+
+        let blocked = system()
+            .with_file("/wt/.nrepl-port", "7888\n")
+            .with_port_probe_blocked();
+        assert!(!is_dead_nrepl_port(
+            &blocked,
+            Path::new("/wt"),
+            &entry,
+            false
+        ));
+
+        let bogus = system().with_file("/wt/.nrepl-port", "not-a-port\n");
+        assert!(!is_dead_nrepl_port(&bogus, Path::new("/wt"), &entry, false));
+
+        let symlink = system().with_link("/wt/.nrepl-port", "/elsewhere/.nrepl-port");
+        assert!(!is_dead_nrepl_port(
+            &symlink,
+            Path::new("/wt"),
+            &link(".nrepl-port"),
+            false
+        ));
     }
 }

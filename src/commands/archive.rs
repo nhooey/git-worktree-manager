@@ -463,21 +463,26 @@ fn to_write(
     }
     if args.branches.is_empty() {
         return match read::repository(system, target, false) {
-            Ok(facts) => Ok(Ok(ToWrite {
-                archives: archive::references(
-                    &archive::unarchived(&facts),
-                    &facts.backup.archives,
-                    now,
-                ),
-                already_archived: Vec::new(),
-                default: facts.default.map(|d| DefaultRef {
-                    branch: d.branch,
-                    reference: d.reference,
-                    oid: d.oid,
-                }),
-                common_dir: facts.common_dir,
-                backup: facts.backup.path,
-            })),
+            Ok(facts) => {
+                if let Some(detail) = facts.backup.unreadable {
+                    return found(Failure::unreadable(detail));
+                }
+                Ok(Ok(ToWrite {
+                    archives: archive::references(
+                        &archive::unarchived(&facts),
+                        &facts.backup.archives,
+                        now,
+                    ),
+                    already_archived: Vec::new(),
+                    default: facts.default.map(|d| DefaultRef {
+                        branch: d.branch,
+                        reference: d.reference,
+                        oid: d.oid,
+                    }),
+                    common_dir: facts.common_dir,
+                    backup: facts.backup.path,
+                }))
+            }
             Err(failure) => found(failure),
         };
     }
