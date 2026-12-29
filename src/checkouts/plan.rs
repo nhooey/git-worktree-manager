@@ -509,6 +509,9 @@ pub fn plan(
                 ) else {
                     continue;
                 };
+                if id.is_local() || clone_url.starts_with("local:") {
+                    continue;
+                }
                 let clone_op_id = format!("clone:{id}");
                 ops.push(PlannedOp {
                     id: clone_op_id.clone(),
@@ -762,6 +765,9 @@ pub fn plan(
                 ) else {
                     continue;
                 };
+                if id.is_local() || new_url.starts_with("local:") {
+                    continue;
+                }
                 ops.push(PlannedOp {
                     id: format!("set-origin:{id}"),
                     depends_on: vec![],
