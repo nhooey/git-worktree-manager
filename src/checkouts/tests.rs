@@ -1,9 +1,12 @@
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use crate::checkouts::catalog::{Catalog, CatalogEntry, CheckoutPolicy, RepoId, parse_remote_url};
-use crate::checkouts::diff::{DeltaKind, diff};
+use crate::checkouts::catalog::{
+    Catalog, CatalogEntry, CheckoutPolicy, RepoId, TaxonomyRole, Visibility, parse_remote_url,
+};
+use crate::checkouts::diff::{Conflict, DeltaKind, diff};
 use crate::checkouts::observe::{ObservedCheckout, ObservedCheckouts, observe_checkouts};
 use crate::checkouts::plan::{CheckoutPlan, OpKind, PlanOptions, PlannedOp, plan};
 use crate::checkouts::preflight::{
@@ -1182,4 +1185,99 @@ fn test_planner_excludes_forks_from_workspace_trust_and_direnv_allow() {
     assert!(
         !script.contains("direnv allow /home/tester/code/repos/github.com/nhooey/fork-misplaced")
     );
+}
+
+#[test]
+fn test_local_forge_entries_never_drift_remotes_or_emit_clone_ops() {
+    let local_entry = |repo: &str, policy: CheckoutPolicy, archived: bool| CatalogEntry {
+        archived,
+        checkout_policy: policy,
+        clone_url: format!("local:alice/{repo}"),
+        default_branch: "main".to_owned(),
+        domain: vec!["personal".to_owned()],
+        fork: false,
+        id: RepoId::new("local", "alice", repo),
+        initiative: vec![],
+        intended_visibility: Some(Visibility::Private),
+        moved_from: vec![],
+        provenance: vec!["local/repos.nix".to_owned()],
+        role: Some(TaxonomyRole::Docs),
+        stack: vec!["markdown".to_owned()],
+        topics: vec![],
+        upstream: None,
+        visibility: Some(Visibility::Private),
+    };
+
+    let mut moved_local = local_entry("local-moved", CheckoutPolicy::Present, false);
+    moved_local.moved_from = vec![RepoId::new("local", "alice", "old-local")];
+
+    let catalog = Catalog {
+        schema_version: 1,
+        repositories: vec![
+            local_entry("local-ok", CheckoutPolicy::Present, false),
+            moved_local,
+            local_entry("local-archived", CheckoutPolicy::Absent, true),
+            local_entry("local-missing", CheckoutPolicy::Present, false),
+            local_entry("local-optional", CheckoutPolicy::Optional, false),
+        ],
+    };
+
+    let obs = ObservedCheckouts {
+        canonical_root: PathBuf::from("/home/tester/code/repos"),
+        workspaces_root: Some(PathBuf::from("/home/tester/code/workspaces")),
+        legacy_roots: vec![],
+        canonical_root_volume: Some(1),
+        checkouts: vec![
+            sample_observed("/home/tester/code/repos/local/alice/local-ok", None),
+            sample_observed("/home/tester/code/repos/local/alice/old-local", None),
+            sample_observed("/home/tester/code/repos/local/alice/local-archived", None),
+        ],
+    };
+
+    let diff_res = diff(&catalog, &obs);
+    let kinds: BTreeMap<&str, DeltaKind> = diff_res
+        .deltas
+        .iter()
+        .filter_map(|d| d.id.as_ref().map(|id| (id.repo.as_str(), d.kind)))
+        .collect();
+    assert_eq!(kinds.get("local-ok"), Some(&DeltaKind::InSync));
+    assert_eq!(kinds.get("local-moved"), Some(&DeltaKind::Misplaced));
+    assert_eq!(
+        kinds.get("local-archived"),
+        Some(&DeltaKind::ArchivedPresent)
+    );
+    assert_eq!(kinds.get("local-optional"), Some(&DeltaKind::InSync));
+    assert!(!kinds.contains_key("local-missing"));
+    assert!(
+        diff_res
+            .deltas
+            .iter()
+            .all(|d| !d.needs_remote_update && d.desired_clone_url.is_none())
+    );
+    assert_eq!(diff_res.conflicts.len(), 1);
+    assert!(matches!(
+        &diff_res.conflicts[0],
+        Conflict::MissingLocalCheckout { id, canonical_path }
+            if id.repo == "local-missing"
+                && canonical_path == Path::new("/home/tester/code/repos/local/alice/local-missing")
+    ));
+
+    let planned = plan(&diff_res, &obs, &PlanOptions::default());
+    assert_eq!(planned.skipped_conflicts, 1);
+    assert!(
+        planned
+            .operations
+            .iter()
+            .all(|op| !matches!(op.kind, OpKind::Clone { .. } | OpKind::SetOriginUrl { .. })),
+        "local forge must never emit Clone or SetOriginUrl: {:?}",
+        planned.operations
+    );
+    assert!(planned.operations.iter().any(|op| matches!(
+        &op.kind,
+        OpKind::MoveCheckout { id, .. } if id.repo == "local-moved"
+    )));
+    assert!(planned.operations.iter().any(|op| matches!(
+        &op.kind,
+        OpKind::ArchiveCheckout { id, .. } if id.repo == "local-archived"
+    )));
 }

@@ -49,6 +49,11 @@ impl RepoId {
             .join(&self.repo)
     }
 
+    /// Whether this repository belongs to the remote-less `local` forge.
+    pub fn is_local(&self) -> bool {
+        self.forge.eq_ignore_ascii_case("local")
+    }
+
     /// Case-insensitive identity comparison used for remote URL matching.
     pub fn eq_ignore_ascii_case(&self, other: &Self) -> bool {
         self.forge.eq_ignore_ascii_case(&other.forge)
@@ -102,28 +107,76 @@ impl fmt::Display for Visibility {
 }
 
 /// Repository role classification in the multi-forge catalog.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+///
+/// Known canonical roles decode to typed variants; any other valid lowercase
+/// hyphenated taxonomy slug decodes to [`Self::Other`] so additive catalog
+/// taxonomy updates remain forward-compatible.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TaxonomyRole {
     Cli,
     Config,
+    Docs,
     Experiment,
     Extension,
     Library,
+    Packaging,
     Plugin,
     SkillPack,
+    Other(String),
+}
+
+impl TaxonomyRole {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Cli => "cli",
+            Self::Config => "config",
+            Self::Docs => "docs",
+            Self::Experiment => "experiment",
+            Self::Extension => "extension",
+            Self::Library => "library",
+            Self::Packaging => "packaging",
+            Self::Plugin => "plugin",
+            Self::SkillPack => "skill-pack",
+            Self::Other(slug) => slug.as_str(),
+        }
+    }
 }
 
 impl fmt::Display for TaxonomyRole {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Cli => f.write_str("cli"),
-            Self::Config => f.write_str("config"),
-            Self::Experiment => f.write_str("experiment"),
-            Self::Extension => f.write_str("extension"),
-            Self::Library => f.write_str("library"),
-            Self::Plugin => f.write_str("plugin"),
-            Self::SkillPack => f.write_str("skill-pack"),
+        f.write_str(self.as_str())
+    }
+}
+
+impl Serialize for TaxonomyRole {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for TaxonomyRole {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        match raw.as_str() {
+            "cli" => Ok(Self::Cli),
+            "config" => Ok(Self::Config),
+            "docs" => Ok(Self::Docs),
+            "experiment" => Ok(Self::Experiment),
+            "extension" => Ok(Self::Extension),
+            "library" => Ok(Self::Library),
+            "packaging" => Ok(Self::Packaging),
+            "plugin" => Ok(Self::Plugin),
+            "skill-pack" => Ok(Self::SkillPack),
+            _ if is_taxonomy_slug(&raw) => Ok(Self::Other(raw)),
+            _ => Err(serde::de::Error::custom(format!(
+                "invalid role slug `{raw}`: expected lowercase hyphenated slug"
+            ))),
         }
     }
 }
@@ -288,7 +341,7 @@ impl Catalog {
                         .collect(),
                 ),
                 provenance: dedup_preserving_order(entry.provenance.clone()),
-                role: entry.role,
+                role: entry.role.clone(),
                 stack: sorted_unique(&entry.stack),
                 topics: entry
                     .topics
@@ -750,5 +803,29 @@ mod tests {
             "{}",
             conflict.detail
         );
+    }
+
+    #[test]
+    fn test_taxonomy_role_supports_docs_packaging_and_forward_compatible_slugs() {
+        let mut cat = Catalog::parse(include_bytes!(
+            "../../tests/fixtures/catalog/without-taxonomy.json"
+        ))
+        .expect("baseline");
+
+        for (raw, expected) in [
+            ("docs", TaxonomyRole::Docs),
+            ("packaging", TaxonomyRole::Packaging),
+            ("spec-book", TaxonomyRole::Other("spec-book".to_owned())),
+        ] {
+            cat.repositories[0].role = Some(expected.clone());
+            let json = cat.to_canonical_json().expect("serialize role");
+            assert!(json.contains(&format!("\"role\":\"{raw}\"")), "{json}");
+            let reparsed = Catalog::parse(json.as_bytes()).expect("reparse role");
+            assert_eq!(reparsed.repositories[0].role, Some(expected));
+        }
+
+        let malformed = r#"{"schema_version":1,"repositories":[{"archived":false,"checkout_policy":"present","clone_url":"local:alice/demo","default_branch":"main","fork":false,"id":{"forge":"local","owner":"alice","repo":"demo"},"moved_from":[],"provenance":["local"],"role":"Bad Role","topics":[],"upstream":null}]}"#;
+        let err = Catalog::parse(malformed.as_bytes()).expect_err("malformed role must fail");
+        assert!(err.detail.contains("invalid role slug"), "{}", err.detail);
     }
 }

@@ -91,6 +91,8 @@ pub enum Conflict {
         path: PathBuf,
         candidates: Vec<RepoId>,
     },
+    /// Required `forge = "local"` checkout is absent on disk and has no remote to clone.
+    MissingLocalCheckout { id: RepoId, canonical_path: PathBuf },
 }
 
 /// Complete pure output of [`diff`].
@@ -200,8 +202,8 @@ pub fn diff(desired: &Catalog, observed: &ObservedCheckouts) -> DiffResult {
                 let checkout = &checkouts[checkout_idx];
                 let should_retire =
                     entry.archived || entry.checkout_policy == CheckoutPolicy::Absent;
-                let needs_remote_update =
-                    checkout.origin_url.as_deref() != Some(entry.clone_url.as_str());
+                let needs_remote_update = !entry.id.is_local()
+                    && checkout.origin_url.as_deref() != Some(entry.clone_url.as_str());
                 let case_only_rename = checkout.path != canonical_path
                     && is_case_only_difference(&checkout.path, &canonical_path);
 
@@ -221,7 +223,7 @@ pub fn diff(desired: &Catalog, observed: &ObservedCheckouts) -> DiffResult {
                     canonical_path: Some(canonical_path),
                     observed_path: Some(checkout.path.clone()),
                     match_source: Some(source),
-                    desired_clone_url: Some(entry.clone_url.clone()),
+                    desired_clone_url: (!entry.id.is_local()).then(|| entry.clone_url.clone()),
                     observed_origin_url: checkout.origin_url.clone(),
                     default_branch: Some(entry.default_branch.clone()),
                     fork: entry.fork,
@@ -230,6 +232,16 @@ pub fn diff(desired: &Catalog, observed: &ObservedCheckouts) -> DiffResult {
                 });
             }
             None => {
+                if !entry.archived
+                    && entry.checkout_policy == CheckoutPolicy::Present
+                    && entry.id.is_local()
+                {
+                    conflicts.push(Conflict::MissingLocalCheckout {
+                        id: entry.id.clone(),
+                        canonical_path,
+                    });
+                    continue;
+                }
                 let kind = if !entry.archived && entry.checkout_policy == CheckoutPolicy::Present {
                     DeltaKind::Missing
                 } else {
@@ -241,7 +253,7 @@ pub fn diff(desired: &Catalog, observed: &ObservedCheckouts) -> DiffResult {
                     canonical_path: Some(canonical_path),
                     observed_path: None,
                     match_source: None,
-                    desired_clone_url: Some(entry.clone_url.clone()),
+                    desired_clone_url: (!entry.id.is_local()).then(|| entry.clone_url.clone()),
                     observed_origin_url: None,
                     default_branch: Some(entry.default_branch.clone()),
                     fork: entry.fork,

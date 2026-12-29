@@ -530,6 +530,13 @@ fn render_diff_text(
                     joined.join(", ")
                 );
             }
+            Conflict::MissingLocalCheckout { id, canonical_path } => {
+                let _ = writeln!(
+                    out,
+                    "  [conflict:missing-local] {id}: expected at {} (no remote to clone)",
+                    canonical_path.display()
+                );
+            }
         }
     }
     out
