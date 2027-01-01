@@ -1,0 +1,36 @@
+# Default layout configuration for git-worktree-manager.
+#
+# Override individual keys in ${XDG_CONFIG_HOME:-~/.config}/git-worktree-manager/config.yaml,
+# via GIT_WORKTREE_MANAGER__<KEY>=<value> environment variables, or via CLI flags.
+# Maps merge key by key; scalars replace the default whole.
+# Use `null` to explicitly unset an optional path key.
+#
+# Inspect effective values and provenance with `git-worktree-manager config show`,
+# validate configuration with `git-worktree-manager config check`, or print this
+# file verbatim with `git-worktree-manager config print-default`.
+
+# Canonical repositories root directory used by `checkouts`, `new`, `guard`, and
+# `hook pre-tool-use` to locate primary clones.
+# Allowed values: absolute path string, tilde-prefixed path (`~/...`), or `null` (unset).
+# Unit: filesystem path.
+repos-root: null
+
+# Linked workspaces root directory where `new` allocates isolated worktrees
+# (`<workspaces-root>/<relpath>/<workspace-slug>`). When `null`, `new` falls back
+# to a sibling `<checkout>.worktrees/<workspace-slug>` directory.
+# Allowed values: absolute path string, tilde-prefixed path (`~/...`), or `null` (unset).
+# Unit: filesystem path.
+workspaces-root: null
+
+# Views symlink path swapped atomically by `checkouts plan` and `checkouts apply`
+# when `--code-target` is given.
+# Allowed values: absolute path string, tilde-prefixed path (`~/...`), or `null` (unset).
+# Unit: filesystem path.
+views-symlink: null
+
+# Map of SSH host alias to canonical forge FQDN used by `checkouts` when matching
+# `remote.origin.url` against a multi-forge catalog (for example `gh-work: github.com`).
+# Keys and values are normalized to lowercase and must be non-empty strings.
+# Allowed values: YAML mapping of `<alias>: <fqdn>` strings, or `{}` (empty map).
+# Unit: hostname mapping.
+ssh-aliases: {}

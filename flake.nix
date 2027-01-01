@@ -80,14 +80,15 @@
             # The crate. crane reads its name and version from Cargo.toml, and
             # cli-plugins's mkCraneChecks shares dev-profile deps across clippy
             # and nextest while building the release package with doCheck = false.
-            # extraFilesets keeps JSON fixtures under src/ and all fixtures
-            # under tests/fixtures/ in the filtered source.
+            # extraFilesets keeps shipped defaults under config/, JSON fixtures
+            # under src/, and all fixtures under tests/fixtures/ in the filtered source.
             craneLib = inputs.crane.mkLib pkgs;
             crate = craneLib.crateNameFromCargoToml { cargoToml = ./Cargo.toml; };
             craneChecks = inputs.cli-plugins.lib.mkCraneChecks {
               inherit pkgs lib craneLib;
               root = ./.;
               extraFilesets = [
+                ./config
                 (lib.fileset.fileFilter (file: file.hasExt "json") ./src)
                 ./tests/fixtures
               ];

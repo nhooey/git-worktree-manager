@@ -69,6 +69,9 @@ pub enum Command {
     Provision(commands::provision::Args),
     /// Print the disk floors, each volume's free space and its state
     Disk(commands::disk::Args),
+    /// Inspect and validate layered YAML configuration and shipped defaults
+    #[command(subcommand)]
+    Config(commands::config::Command),
     /// Print the rules, each with its id
     Rules(commands::rules::Args),
     /// Print the facts the plan is made from, for debugging; its shape may move
@@ -110,6 +113,11 @@ impl Command {
             Self::Env(_) => CommandName::Env,
             Self::Provision(_) => CommandName::Provision,
             Self::Disk(_) => CommandName::Disk,
+            Self::Config(commands::config::Command::Show(_)) => CommandName::ConfigShow,
+            Self::Config(commands::config::Command::Check(_)) => CommandName::ConfigCheck,
+            Self::Config(commands::config::Command::PrintDefault) => {
+                CommandName::ConfigPrintDefault
+            }
             Self::Rules(_) => CommandName::Rules,
             Self::Facts(_) => CommandName::Facts,
             Self::Guard(_) => CommandName::Guard,
@@ -122,13 +130,13 @@ impl Command {
         }
     }
 
-    /// Whether it was given `--format json`.
+    /// Whether it was given `--format json` or `--json`.
     pub fn json(&self) -> bool {
         use commands::archive::Command as Archive;
         let format = match self {
-            Self::Status(args) => return args.format.format == ReportFormat::Json,
-            Self::Sweep(args) => return args.format.format == ReportFormat::Json,
-            Self::Branches(args) => return args.format.format == ReportFormat::Json,
+            Self::Status(args) => return args.format.is_json(),
+            Self::Sweep(args) => return args.format.is_json(),
+            Self::Branches(args) => return args.format.is_json(),
             Self::Checkouts(commands::checkouts::Command::Status(args)) => &args.format,
             Self::Checkouts(commands::checkouts::Command::Plan(args)) => &args.format,
             Self::Checkouts(commands::checkouts::Command::Apply(args)) => &args.format,
@@ -150,11 +158,14 @@ impl Command {
             Self::Env(args) => &args.format,
             Self::Provision(args) => &args.format,
             Self::Disk(args) => &args.format,
+            Self::Config(commands::config::Command::Show(args)) => &args.format,
+            Self::Config(commands::config::Command::Check(args)) => &args.format,
+            Self::Config(commands::config::Command::PrintDefault) => return false,
             Self::Rules(args) => &args.format,
             Self::Facts(args) => &args.format,
             Self::Guard(args) => &args.format,
         };
-        format.format == Format::Json
+        format.is_json()
     }
 }
 
@@ -181,6 +192,23 @@ pub struct FormatArg {
     /// How to print it
     #[arg(long, value_enum, value_name = "format", default_value_t)]
     pub format: Format,
+    /// Print as JSON (shorthand for --format json)
+    #[arg(long, conflicts_with = "format")]
+    pub json: bool,
+}
+
+impl FormatArg {
+    /// Returns the effective format after resolving `--json` over `--format`.
+    #[must_use]
+    pub fn effective_format(&self) -> Format {
+        if self.json { Format::Json } else { self.format }
+    }
+
+    /// Whether JSON output was requested via `--json` or `--format json`.
+    #[must_use]
+    pub fn is_json(&self) -> bool {
+        self.effective_format() == Format::Json
+    }
 }
 
 #[derive(Args, Clone, Debug, PartialEq, Eq)]
@@ -188,6 +216,27 @@ pub struct ReportFormatArg {
     /// How to print it
     #[arg(long, value_enum, value_name = "format", default_value_t)]
     pub format: ReportFormat,
+    /// Print as JSON (shorthand for --format json)
+    #[arg(long, conflicts_with = "format")]
+    pub json: bool,
+}
+
+impl ReportFormatArg {
+    /// Returns the effective report format after resolving `--json` over `--format`.
+    #[must_use]
+    pub fn effective_format(&self) -> ReportFormat {
+        if self.json {
+            ReportFormat::Json
+        } else {
+            self.format
+        }
+    }
+
+    /// Whether JSON output was requested via `--json` or `--format json`.
+    #[must_use]
+    pub fn is_json(&self) -> bool {
+        self.effective_format() == ReportFormat::Json
+    }
 }
 
 #[derive(Args, Clone, Debug, PartialEq, Eq)]
@@ -273,6 +322,7 @@ fn dispatch(command: &Command, system: &mut impl System) -> Result<Status, Failu
         Command::Env(args) => commands::env::run(args, system),
         Command::Provision(args) => commands::provision::run(args, system),
         Command::Disk(args) => commands::disk::run(args, system),
+        Command::Config(command) => commands::config::run(command, system),
         Command::Rules(args) => commands::rules::run(args, system),
         Command::Facts(args) => commands::facts::run(args, system),
         Command::Guard(args) => commands::guard::run(args, system),

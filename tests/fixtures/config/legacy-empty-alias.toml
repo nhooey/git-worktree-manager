@@ -1,0 +1,3 @@
+# Invalid legacy TOML fixture with an empty ssh_aliases value.
+[ssh_aliases]
+gh-work = ""

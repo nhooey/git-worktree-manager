@@ -13,7 +13,7 @@ pub struct Args {
 
 pub fn run(args: &Args, system: &mut impl System) -> Result<Status, Failure> {
     let catalogue = catalogue::catalogue();
-    match args.format.format {
+    match args.format.effective_format() {
         Format::Text => system.print(&catalogue::text(&catalogue)),
         Format::Json => print_json(system, &catalogue),
     }

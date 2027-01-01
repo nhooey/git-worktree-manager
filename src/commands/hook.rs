@@ -83,10 +83,10 @@ pub struct InstallArgs {
 
 #[derive(clap::Args, Clone, Debug, PartialEq, Eq, Default)]
 pub struct PreToolUseArgs {
-    /// Canonical repositories root (overrides GIT_WORKTREE_MANAGER_REPOS_ROOT / config.toml)
+    /// Canonical repositories root (overrides GIT_WORKTREE_MANAGER__REPOS_ROOT / config.yaml)
     #[arg(long = "repos-root", alias = "root", value_name = "dir")]
     pub repos_root: Option<PathBuf>,
-    /// Linked workspaces root (overrides GIT_WORKTREE_MANAGER_WORKSPACES_ROOT / config.toml)
+    /// Linked workspaces root (overrides GIT_WORKTREE_MANAGER__WORKSPACES_ROOT / config.yaml)
     #[arg(long = "workspaces-root", value_name = "dir")]
     pub workspaces_root: Option<PathBuf>,
 }
@@ -190,7 +190,7 @@ fn pre_tool_use(args: &PreToolUseArgs, system: &mut impl System) {
     let Ok(input) = system.stdin() else {
         return;
     };
-    let layout = LayoutConfig::load(
+    let layout = LayoutConfig::load_silent(
         system,
         &LayoutOverrides {
             repos_root: args.repos_root.as_deref(),
@@ -509,7 +509,7 @@ fn run_install(args: &InstallArgs, system: &mut impl System) -> Result<Status, F
         args.default_branch.default_branch.as_deref(),
     )?;
     let report = install_for_common_dir(system, &common_dir, &config, args.dry_run.dry_run)?;
-    emit_report(system, args.format.format, &report)
+    emit_report(system, args.format.effective_format(), &report)
 }
 
 fn register_gc_root(
@@ -620,5 +620,5 @@ fn run_uninstall(args: &UninstallArgs, system: &mut impl System) -> Result<Statu
             detail: gc_detail,
         },
     };
-    emit_report(system, args.format.format, &report)
+    emit_report(system, args.format.effective_format(), &report)
 }

@@ -274,7 +274,7 @@ pub fn run(args: &Args, system: &mut impl System) -> Result<Status, Failure> {
         )
     };
     report.errors.iter().for_each(|e| system.warn(&e.error));
-    match args.format.format {
+    match args.format.effective_format() {
         Format::Text => system.print(&render(&report))?,
         Format::Json => print_json(system, &report)?,
     }

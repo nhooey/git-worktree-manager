@@ -1,0 +1,2 @@
+# Sparse legacy TOML fixture setting only repos_root.
+repos_root = "~/legacy-repos"

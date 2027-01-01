@@ -148,7 +148,7 @@ pub fn run(args: &Args, system: &mut impl System) -> Result<Status, Failure> {
         actions: results,
         flags: plan.flags,
     };
-    match args.format.format {
+    match args.format.effective_format() {
         ReportFormat::Json => print_json(system, &report)?,
         ReportFormat::Text => system.print(&render_text(&report))?,
         ReportFormat::Markdown => system.print(&render_markdown(&report))?,

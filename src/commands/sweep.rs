@@ -73,7 +73,7 @@ pub fn run(args: &Args, system: &mut impl System) -> Result<Status, Failure> {
         false => sweep::sweep(system, &request, args.unattended)?,
     };
     run.warnings.iter().for_each(|warning| system.warn(warning));
-    match args.format.format {
+    match args.format.effective_format() {
         ReportFormat::Text => system.print(&render::text(&run.report)),
         ReportFormat::Json => print_json(system, &run.report),
         ReportFormat::Markdown => system.print(&render::markdown(&run.report)),

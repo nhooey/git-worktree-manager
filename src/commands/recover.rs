@@ -246,7 +246,7 @@ pub fn run(args_in: &Args, system: &mut impl System) -> Result<Status, Failure> 
             archive::short(report.oid)
         ),
     };
-    match args_in.format.format {
+    match args_in.format.effective_format() {
         Format::Text => system.print(&text)?,
         Format::Json => print_json(system, &report)?,
     }

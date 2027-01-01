@@ -1,0 +1,8 @@
+# Legacy TOML user layout configuration fixture.
+repos_root = "~/file-repos"
+workspaces_root = "~/file-workspaces"
+views_symlink = "~/file-views"
+
+[ssh_aliases]
+gh-work = "github.com"
+"git-custom" = "git.example.com"

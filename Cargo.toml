@@ -9,6 +9,8 @@ publish = false
 [dependencies]
 # The command line: help, usage and error messages, without colour.
 clap = { version = "4.6.8", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+# Layered XDG YAML configuration with per-key provenance.
+cli-plugin-config = { git = "https://github.com/nhooey/cli-plugins.git", rev = "a3b75a0ab0f189520024b4ec15e863dae47f153e" }
 # Every read of a repository, offline: config, refs, worktrees and their
 # locks, status, ignored entries, ancestry, merge bases and tree diffs.
 gix = { version = "0.90.0", default-features = false, features = ["sha1", "status", "dirwalk", "excludes", "index", "revision", "blob-diff"] }
@@ -20,8 +22,11 @@ regex = "1"
 rustix = { version = "1.1.6", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_yaml_ng = "0.10"
 # The `<repo>-<hash8>` folder names.
 sha2 = "0.11"
+# Read-only parser for the deprecated `config.toml` fallback.
+toml = "1"
 
 [dev-dependencies]
 tempfile = "3"

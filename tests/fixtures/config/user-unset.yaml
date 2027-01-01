@@ -1,0 +1,3 @@
+# Explicit null unset fixture.
+repos-root: null
+workspaces-root: ~/only-workspaces

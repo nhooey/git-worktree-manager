@@ -192,7 +192,7 @@ pub fn run(args_in: &Args, system: &mut impl System) -> Result<Status, Failure> 
         action,
         reasons,
     };
-    match args_in.format.format {
+    match args_in.format.effective_format() {
         Format::Text => system.print(&render(&report))?,
         Format::Json => print_json(system, &report)?,
     }

@@ -42,10 +42,10 @@ pub struct CatalogArgs {
     /// Path to the canonical multi-forge catalog JSON (supports process substitution)
     #[arg(long, value_name = "file")]
     pub catalog: PathBuf,
-    /// Canonical checkout root (overrides GIT_WORKTREE_MANAGER_REPOS_ROOT / config.toml)
+    /// Canonical checkout root (overrides GIT_WORKTREE_MANAGER__REPOS_ROOT / config.yaml)
     #[arg(long = "repos-root", alias = "root", value_name = "dir")]
     pub root: Option<PathBuf>,
-    /// Optional external linked workspaces root (overrides GIT_WORKTREE_MANAGER_WORKSPACES_ROOT / config.toml; falls back to sibling <repo>.worktrees/)
+    /// Optional external linked workspaces root (overrides GIT_WORKTREE_MANAGER__WORKSPACES_ROOT / config.yaml; falls back to sibling <repo>.worktrees/)
     #[arg(long = "workspaces-root", value_name = "dir")]
     pub workspaces_root: Option<PathBuf>,
     /// Legacy checkout roots to scan during migration (repeatable)
@@ -77,7 +77,7 @@ pub struct PlanArgs {
     /// Only plan missing checkouts (clone and trust newly provisioned repos)
     #[arg(long)]
     pub only_missing: bool,
-    /// Path to the views symlink to swap atomically after moves (overrides GIT_WORKTREE_MANAGER_VIEWS_SYMLINK / config.toml)
+    /// Path to the views symlink to swap atomically after moves (overrides GIT_WORKTREE_MANAGER__VIEWS_SYMLINK / config.yaml)
     #[arg(
         long,
         alias = "views-symlink",
@@ -104,7 +104,7 @@ pub struct ApplyArgs {
     /// Only apply missing checkouts (clone and trust newly provisioned repos)
     #[arg(long)]
     pub only_missing: bool,
-    /// Path to the views symlink to swap atomically after moves (overrides GIT_WORKTREE_MANAGER_VIEWS_SYMLINK / config.toml)
+    /// Path to the views symlink to swap atomically after moves (overrides GIT_WORKTREE_MANAGER__VIEWS_SYMLINK / config.yaml)
     #[arg(
         long,
         alias = "views-symlink",
@@ -173,7 +173,7 @@ struct ResolvedLayout {
 }
 
 fn resolve_layout(
-    system: &impl System,
+    system: &mut impl System,
     catalog_args: &CatalogArgs,
     code_symlink: Option<&Path>,
 ) -> Result<ResolvedLayout, Failure> {
@@ -189,7 +189,7 @@ fn resolve_layout(
     )?;
     let canonical_root = cfg.repos_root.ok_or_else(|| {
         Failure::unreadable(
-            "no repositories root configured; pass --repos-root <dir>, set GIT_WORKTREE_MANAGER_REPOS_ROOT, or set repos_root in config.toml",
+            "no repositories root configured; pass --repos-root <dir>, set GIT_WORKTREE_MANAGER__REPOS_ROOT, or set repos-root in config.yaml",
         )
     })?;
     Ok(ResolvedLayout {
@@ -208,7 +208,7 @@ fn resolve_views_swap(
         Some(target) => {
             let link = views_symlink.ok_or_else(|| {
                 Failure::unreadable(
-                    "--code-target requires --code-symlink, GIT_WORKTREE_MANAGER_VIEWS_SYMLINK, or views_symlink in config.toml",
+                    "--code-target requires --code-symlink, GIT_WORKTREE_MANAGER__VIEWS_SYMLINK, or views-symlink in config.yaml",
                 )
             })?;
             Ok((Some(link), Some(target.to_path_buf())))
@@ -267,7 +267,7 @@ fn run_status(
     let diff_result = diff(&catalog, &observed);
     let clean = diff_result.is_clean();
 
-    match args.format.format {
+    match args.format.effective_format() {
         Format::Json => {
             let report = StatusReport {
                 schema: SCHEMA,
@@ -311,7 +311,10 @@ struct PlannedCheckout {
     plan: CheckoutPlan,
 }
 
-fn build_plan(system: &impl System, params: &PlanParams<'_>) -> Result<PlannedCheckout, Failure> {
+fn build_plan(
+    system: &mut impl System,
+    params: &PlanParams<'_>,
+) -> Result<PlannedCheckout, Failure> {
     let ResolvedLayout {
         canonical_root,
         workspaces_root,
@@ -371,7 +374,7 @@ fn run_plan(args: &PlanArgs, system: &mut impl System) -> Result<Status, Failure
     }
 
     let ok = preflight.ok && diff_result.conflicts.is_empty();
-    match args.format.format {
+    match args.format.effective_format() {
         Format::Json => {
             let report = PlanReport {
                 schema: SCHEMA,
@@ -429,7 +432,7 @@ fn run_apply(args: &ApplyArgs, system: &mut impl System) -> Result<Status, Failu
     let apply_report = apply_plan(system, &planned, &observed, &registry, args.dry_run.dry_run)?;
     let succeeded = apply_report.succeeded() && diff_result.conflicts.is_empty();
 
-    match args.format.format {
+    match args.format.effective_format() {
         Format::Json => {
             let report = ApplyCommandReport {
                 schema: SCHEMA,
