@@ -1,0 +1,6 @@
+{
+  "session_id": "sess-123",
+  "cwd": "__CWD__",
+  "hook_event_name": "SubagentStop",
+  "agent_id": "../agent-__AGENT__"
+}

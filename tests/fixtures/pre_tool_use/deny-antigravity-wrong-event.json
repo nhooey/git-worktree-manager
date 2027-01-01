@@ -1,0 +1,13 @@
+{
+  "conversationId": "conv-123",
+  "workspacePaths": ["/workspace/git-marshal"],
+  "hookEventName": "PostToolUse",
+  "cwd": "/workspace/git-marshal",
+  "toolCall": {
+    "id": "call-002",
+    "name": "write_file",
+    "args": {
+      "Path": "/workspace/git-marshal.worktrees/feat-canonical/src/lib.rs"
+    }
+  }
+}

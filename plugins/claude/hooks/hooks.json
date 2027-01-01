@@ -1,12 +1,13 @@
 {
-  "description": "Hooks of git-worktree-manager, each a thin caller of the git-worktree-manager binary.",
+  "description": "Hooks of git-worktree-manager, invoking the git-worktree-manager binary directly.",
   "hooks": {
     "SessionStart": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/session-start.sh\""
+            "command": "@gitWorktreeManager@/bin/git-worktree-manager hook session-start",
+            "timeout": 10
           }
         ]
       }
@@ -16,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/subagent-stop.sh\"",
+            "command": "@gitWorktreeManager@/bin/git-worktree-manager hook subagent-stop",
             "async": true,
             "timeout": 30
           }

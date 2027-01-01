@@ -56,6 +56,40 @@ pub fn folder(system: &impl System, common_dir: &Path) -> Result<PathBuf, Failur
     Ok(main.unwrap_or_else(|| common_dir.to_owned()))
 }
 
+/// A registered linked worktree's resolved path and parsed lock (if any).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorktreeLockInfo {
+    pub path: PathBuf,
+    pub lock: Option<crate::lock::Lock>,
+}
+
+/// Reads the main checkout folder (when non-bare) and the registered linked
+/// worktrees with their parsed locks for `common_dir`, without scanning
+/// branches, ancestry, backups, or working-tree status.
+pub fn worktree_locks(
+    system: &impl System,
+    common_dir: &Path,
+) -> Result<(Option<PathBuf>, Vec<WorktreeLockInfo>), Failure> {
+    let repository = open(common_dir)?;
+    let main = main_folder(system, &repository)?;
+    let zone = system.time_zone();
+    let linked = repository
+        .worktrees()
+        .map_err(|e| failing(common_dir)(&e))?
+        .into_iter()
+        .filter_map(|proxy| {
+            let base = proxy.base().ok()?;
+            let path = system.real_path(&base).unwrap_or(base);
+            let lock = proxy.is_locked().then(|| {
+                let reason = proxy.lock_reason().unwrap_or_default().to_string();
+                crate::lock::parse(&reason, &zone)
+            });
+            Some(WorktreeLockInfo { path, lock })
+        })
+        .collect();
+    Ok((main, linked))
+}
+
 /// Everything the rules read about `target`'s repository; bytes on disk
 /// only when `size` is set.
 pub fn repository(

@@ -1,22 +1,26 @@
-//! Antigravity `PreToolUse` hook: allow file tools targeting the active
+//! Agent `PreToolUse` hook: allow file tools targeting the active
 //! workspace's linked worktree directory — bidirectionally between configured
 //! `repos_root` and `workspaces_root` when set, and neutrally for sibling
 //! `<repo>.worktrees/` directories otherwise.
+//!
+//! Supports both Antigravity CLI (`antigravity_protojson`) and Claude Code
+//! (`claude_hook_specific`) wire envelopes aligned to `agent-harness-specs`.
 
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
-use serde::Deserialize;
 use serde_json::Value;
 
+use crate::hook::envelope::{EnvelopeStyle, encode_pre_tool_use_allow, parse_pre_tool_use};
 use crate::system::{System, is_inside};
 
-/// Tools this hook evaluates. Every other tool passes through untouched.
+/// Antigravity tools this hook evaluates. Every other tool passes through
+/// untouched.
 ///
 /// Includes both Antigravity CLI tool names (`write_file`, `edit_file`,
 /// `read_file`) and Cortex step-type names (`write_to_file`,
 /// `replace_file_content`, `multi_replace_file_content`, `view_file`).
-const FILE_TOOLS: [&str; 7] = [
+pub const FILE_TOOLS: [&str; 7] = [
     "write_file",
     "edit_file",
     "read_file",
@@ -26,13 +30,19 @@ const FILE_TOOLS: [&str; 7] = [
     "view_file",
 ];
 
+/// Claude Code file tools evaluated when a `claude_hook_specific` payload arrives.
+pub const CLAUDE_FILE_TOOLS: [&str; 3] = ["Read", "Write", "Edit"];
+
 /// Argument keys that carry the target file path across Antigravity file tools.
-const PATH_ARG_KEYS: [&str; 4] = ["Path", "path", "TargetFile", "AbsolutePath"];
+const ANTIGRAVITY_PATH_ARG_KEYS: [&str; 4] = ["Path", "path", "TargetFile", "AbsolutePath"];
+
+/// Argument keys that carry the target file path across Claude Code file tools.
+const CLAUDE_PATH_ARG_KEYS: [&str; 1] = ["file_path"];
 
 /// The sibling directory suffix holding linked worktrees for `<repo>`.
 const WORKTREES_SUFFIX: &str = ".worktrees";
 
-/// Output emitted on stdout when a tool call is allowed.
+/// Output emitted on stdout when an Antigravity tool call is allowed.
 pub const ALLOW_JSON: &str = "{\"decision\":\"allow\"}\n";
 
 /// Result of evaluating a `PreToolUse` payload.
@@ -42,59 +52,43 @@ pub enum Decision {
     PassThrough,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
-struct Payload {
-    #[serde(default, rename = "workspacePaths")]
-    workspace_paths: Vec<String>,
-    #[serde(default)]
-    cwd: Option<String>,
-    #[serde(default, rename = "toolCall")]
-    tool_call: Option<ToolCall>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-struct ToolCall {
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    args: Value,
+/// Evaluation verdict carrying the matched wire-envelope style.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Verdict {
+    pub decision: Decision,
+    pub style: EnvelopeStyle,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Request {
+    style: EnvelopeStyle,
     workspaces: Vec<PathBuf>,
     cwd: Option<PathBuf>,
     target: PathBuf,
 }
 
 fn parse_request(input: &[u8]) -> Option<Request> {
-    let payload: Payload = serde_json::from_slice(input).ok()?;
-    let tool_call = payload.tool_call?;
-    if !FILE_TOOLS.contains(&tool_call.name.as_str()) {
+    let payload = parse_pre_tool_use(input)?;
+    let (allowed_tools, path_keys): (&[&str], &[&str]) = match payload.style {
+        EnvelopeStyle::AntigravityProtoJson => (&FILE_TOOLS, &ANTIGRAVITY_PATH_ARG_KEYS),
+        EnvelopeStyle::ClaudeHookSpecific => (&CLAUDE_FILE_TOOLS, &CLAUDE_PATH_ARG_KEYS),
+    };
+    if !allowed_tools.contains(&payload.tool_name.as_str()) {
         return None;
     }
 
-    let raw_path = PATH_ARG_KEYS.iter().find_map(|key| {
-        tool_call
-            .args
+    let raw_path = path_keys.iter().find_map(|key| {
+        payload
+            .tool_args
             .get(*key)
             .and_then(Value::as_str)
             .filter(|path| !path.is_empty())
     })?;
 
-    let cwd = payload.cwd.filter(|dir| !dir.is_empty()).map(PathBuf::from);
-
-    let workspaces: Vec<PathBuf> = payload
-        .workspace_paths
-        .into_iter()
-        .filter(|ws| !ws.is_empty())
-        .map(PathBuf::from)
-        .collect();
-
-    let workspaces = if workspaces.is_empty() {
-        cwd.clone().into_iter().collect()
+    let workspaces = if payload.workspace_paths.is_empty() {
+        payload.cwd.clone().into_iter().collect()
     } else {
-        workspaces
+        payload.workspace_paths
     };
 
     if workspaces.is_empty() {
@@ -102,8 +96,9 @@ fn parse_request(input: &[u8]) -> Option<Request> {
     }
 
     Some(Request {
+        style: payload.style,
         workspaces,
-        cwd,
+        cwd: payload.cwd,
         target: PathBuf::from(raw_path),
     })
 }
@@ -268,9 +263,36 @@ pub fn evaluate_with_roots(
     explicit_repos_root: Option<&Path>,
     explicit_workspaces_root: Option<&Path>,
 ) -> Decision {
-    let Some(request) = parse_request(input) else {
-        return Decision::PassThrough;
-    };
+    evaluate_verdict_with_roots(input, system, explicit_repos_root, explicit_workspaces_root)
+        .map_or(Decision::PassThrough, |verdict| verdict.decision)
+}
+
+/// Evaluate a `PreToolUse` stdin payload and return the serialized canonical
+/// wire output for the detected harness when allowed, or `None` on
+/// pass-through.
+pub fn evaluate_envelope_with_roots(
+    input: &[u8],
+    system: &impl System,
+    explicit_repos_root: Option<&Path>,
+    explicit_workspaces_root: Option<&Path>,
+) -> Option<String> {
+    let verdict =
+        evaluate_verdict_with_roots(input, system, explicit_repos_root, explicit_workspaces_root)?;
+    match verdict.decision {
+        Decision::Allow => encode_pre_tool_use_allow(verdict.style).ok(),
+        Decision::PassThrough => None,
+    }
+}
+
+/// Evaluate a `PreToolUse` stdin payload returning both the decision and the
+/// detected harness wire-envelope style.
+pub fn evaluate_verdict_with_roots(
+    input: &[u8],
+    system: &impl System,
+    explicit_repos_root: Option<&Path>,
+    explicit_workspaces_root: Option<&Path>,
+) -> Option<Verdict> {
+    let request = parse_request(input)?;
 
     let target_candidate = if request.target.is_relative() {
         match &request.cwd {
@@ -282,7 +304,10 @@ pub fn evaluate_with_roots(
     };
 
     let Ok(resolved_target) = system.real_path(&target_candidate) else {
-        return Decision::PassThrough;
+        return Some(Verdict {
+            decision: Decision::PassThrough,
+            style: request.style,
+        });
     };
 
     let explicit_pair = match (explicit_repos_root, explicit_workspaces_root) {
@@ -312,12 +337,18 @@ pub fn evaluate_with_roots(
                 continue;
             };
             if is_target_inside_root(&resolved_target, &resolved_root) {
-                return Decision::Allow;
+                return Some(Verdict {
+                    decision: Decision::Allow,
+                    style: request.style,
+                });
             }
         }
     }
 
-    Decision::PassThrough
+    Some(Verdict {
+        decision: Decision::PassThrough,
+        style: request.style,
+    })
 }
 
 #[cfg(test)]

@@ -284,6 +284,8 @@ fn test_every_command_parses_with_its_options() {
             "--workspaces-root",
             "/home/user/code/workspaces",
         ],
+        &["hook", "session-start"],
+        &["hook", "subagent-stop"],
         &["hooks", "install", "--repository", "app", "--dry-run"],
         &["hooks", "uninstall", "--repository", "app", "--dry-run"],
     ] {

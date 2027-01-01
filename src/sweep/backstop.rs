@@ -132,6 +132,20 @@ fn read_last_sweep(
     Ok((last_sweep_path, report))
 }
 
+/// Reads `last-sweep.json` for `common_dir` and returns the one-line
+/// attention notice when anything waits on a person, without scanning git or
+/// starting a sweep.
+pub fn notice_for_common_dir(
+    system: &impl System,
+    common_dir: &Path,
+) -> Result<Option<String>, Failure> {
+    let (_, report) = read_last_sweep(system, common_dir)?;
+    let name = repository_name(common_dir);
+    Ok(report
+        .as_ref()
+        .and_then(|parsed| attention_notice(&name, parsed)))
+}
+
 /// Resolves one repository target, reads its `last-sweep.json`, prints its
 /// one-line attention notice if anything waits on a person, and returns its
 /// common git directory.
@@ -148,13 +162,9 @@ fn print_notice_for_repository(
         .next()
         .ok_or_else(|| Failure::unreadable("no repository target"))?;
     let located = read::located(system, &target)?;
-    let (_, report) = read_last_sweep(system, &located.common_dir)?;
 
-    if let Some(parsed) = &report {
-        let name = repository_name(&located.common_dir);
-        if let Some(line) = attention_notice(&name, parsed) {
-            system.print(&line)?;
-        }
+    if let Some(line) = notice_for_common_dir(system, &located.common_dir)? {
+        system.print(&line)?;
     }
 
     Ok(located.common_dir)

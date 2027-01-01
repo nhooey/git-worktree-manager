@@ -27,6 +27,12 @@ pub const SWEEP_PENDING_FILE: &str = "sweep.pending";
 /// The last sweep's report, in the state folder.
 pub const LAST_SWEEP_FILE: &str = "last-sweep.json";
 
+/// The agent-hook failure log, in the program's state root.
+pub const HOOKS_LOG_FILE: &str = "hooks.log";
+
+/// The folder holding per-repository daily `SessionStart` notice stamps.
+pub const SESSION_NOTICE_DIR: &str = "session-notice";
+
 /// The floors file, in the config folder.
 pub const FLOOR_FILE: &str = "floor";
 
@@ -144,11 +150,29 @@ pub fn repository_key(common_dir: &Path) -> String {
     format!("{}-{}", repository_name(common_dir), hash8(common_dir))
 }
 
-/// `${XDG_STATE_HOME:-~/.local/state}/<program>/<repo>-<hash8>`.
-pub fn state_dir(environment: &Environment, common_dir: &Path) -> Option<PathBuf> {
+/// `${XDG_STATE_HOME:-~/.local/state}/<program>`.
+pub fn state_root(environment: &Environment) -> Option<PathBuf> {
     environment
         .dir_or_home("XDG_STATE_HOME", ".local/state")
-        .map(|state| state.join(PROGRAM).join(repository_key(common_dir)))
+        .map(|state| state.join(PROGRAM))
+}
+
+/// `${XDG_STATE_HOME:-~/.local/state}/<program>/<repo>-<hash8>`.
+pub fn state_dir(environment: &Environment, common_dir: &Path) -> Option<PathBuf> {
+    state_root(environment).map(|root| root.join(repository_key(common_dir)))
+}
+
+/// `${XDG_STATE_HOME:-~/.local/state}/<program>/hooks.log`.
+pub fn hooks_log_file(environment: &Environment) -> Option<PathBuf> {
+    state_root(environment).map(|root| root.join(HOOKS_LOG_FILE))
+}
+
+/// `${XDG_STATE_HOME:-~/.local/state}/<program>/session-notice/<repo>-<hash8>.reported`.
+pub fn session_notice_stamp(environment: &Environment, common_dir: &Path) -> Option<PathBuf> {
+    state_root(environment).map(|root| {
+        root.join(SESSION_NOTICE_DIR)
+            .join(format!("{}.reported", repository_key(common_dir)))
+    })
 }
 
 /// `${XDG_CACHE_HOME:-~/.cache}/<program>/<repo>-<hash8>`.

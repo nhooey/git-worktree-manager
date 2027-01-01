@@ -9,10 +9,12 @@ use std::process::{Command, Stdio};
 
 use git_worktree_manager::cli;
 use git_worktree_manager::commands::Status;
+use git_worktree_manager::hook::envelope::{EnvelopeStyle, encode_pre_tool_use_allow};
 use git_worktree_manager::hook::pre_tool_use::ALLOW_JSON;
 use git_worktree_manager::names::PROGRAM;
 use git_worktree_manager::system::Fake;
 use jiff::Timestamp;
+use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_git-worktree-manager");
 
@@ -23,12 +25,23 @@ const ALLOW_READ_FILE_LOWERCASE: &str =
 const ALLOW_FROM_WORKTREE: &str =
     include_str!("fixtures/pre_tool_use/allow-from-worktree-workspace.json");
 const ALLOW_CWD_FALLBACK: &str = include_str!("fixtures/pre_tool_use/allow-cwd-fallback.json");
+const ALLOW_ANTIGRAVITY_CANONICAL: &str =
+    include_str!("fixtures/pre_tool_use/allow-antigravity-canonical.json");
+const ALLOW_CLAUDE_WRITE: &str = include_str!("fixtures/pre_tool_use/allow-claude-write.json");
+const ALLOW_CLAUDE_READ: &str = include_str!("fixtures/pre_tool_use/allow-claude-read.json");
+const ALLOW_CLAUDE_EDIT: &str = include_str!("fixtures/pre_tool_use/allow-claude-edit.json");
 const DENY_OTHER_REPO: &str = include_str!("fixtures/pre_tool_use/deny-other-repo-worktree.json");
 const DENY_PREFIX_COLLISION: &str =
     include_str!("fixtures/pre_tool_use/deny-prefix-collision.json");
 const DENY_DOTDOT_TRAVERSAL: &str =
     include_str!("fixtures/pre_tool_use/deny-dotdot-traversal.json");
 const DENY_NON_FILE_TOOL: &str = include_str!("fixtures/pre_tool_use/deny-non-file-tool.json");
+const DENY_CLAUDE_NON_FILE_TOOL: &str =
+    include_str!("fixtures/pre_tool_use/deny-claude-non-file-tool.json");
+const DENY_ANTIGRAVITY_WRONG_EVENT: &str =
+    include_str!("fixtures/pre_tool_use/deny-antigravity-wrong-event.json");
+const DENY_CLAUDE_WRONG_EVENT: &str =
+    include_str!("fixtures/pre_tool_use/deny-claude-wrong-event.json");
 const DENY_MALFORMED: &str = include_str!("fixtures/pre_tool_use/deny-malformed.txt");
 const DENY_WORKTREES_DIR_ITSELF: &str =
     include_str!("fixtures/pre_tool_use/deny-worktrees-dir-itself.json");
@@ -94,11 +107,39 @@ fn test_allows_matching_file_tools() {
         ("read_file_lowercase_path", ALLOW_READ_FILE_LOWERCASE),
         ("from_worktree_workspace", ALLOW_FROM_WORKTREE),
         ("cwd_fallback", ALLOW_CWD_FALLBACK),
+        ("antigravity_canonical", ALLOW_ANTIGRAVITY_CANONICAL),
     ] {
         let (status, stdout, stderr) = run_fake(fixture);
         assert_eq!(status, Status::Done, "{name}: exit status");
         assert_eq!(stdout, ALLOW_JSON, "{name}: stdout");
         assert_eq!(stderr, "", "{name}: stderr");
+    }
+}
+
+#[test]
+fn test_allows_claude_code_canonical_pre_tool_use_envelopes() {
+    let expected =
+        encode_pre_tool_use_allow(EnvelopeStyle::ClaudeHookSpecific).expect("claude allow json");
+    for (name, fixture) in [
+        ("claude_write", ALLOW_CLAUDE_WRITE),
+        ("claude_read", ALLOW_CLAUDE_READ),
+        ("claude_edit", ALLOW_CLAUDE_EDIT),
+    ] {
+        let (status, stdout, stderr) = run_fake(fixture);
+        assert_eq!(status, Status::Done, "{name}: exit status");
+        assert_eq!(stdout, expected, "{name}: stdout");
+        assert_eq!(stderr, "", "{name}: stderr");
+        let parsed: Value = serde_json::from_str(&stdout).expect("valid JSON");
+        assert_eq!(
+            parsed,
+            json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "allow",
+                }
+            }),
+            "{name}: canonical claude_hook_specific wire schema"
+        );
     }
 }
 
@@ -109,6 +150,9 @@ fn test_passes_through_denied_and_invalid_payloads() {
         ("prefix_collision", DENY_PREFIX_COLLISION),
         ("dotdot_traversal", DENY_DOTDOT_TRAVERSAL),
         ("non_file_tool", DENY_NON_FILE_TOOL),
+        ("claude_non_file_tool", DENY_CLAUDE_NON_FILE_TOOL),
+        ("antigravity_wrong_event", DENY_ANTIGRAVITY_WRONG_EVENT),
+        ("claude_wrong_event", DENY_CLAUDE_WRONG_EVENT),
         ("malformed", DENY_MALFORMED),
         ("worktrees_dir_itself", DENY_WORKTREES_DIR_ITSELF),
     ] {

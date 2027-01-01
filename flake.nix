@@ -80,8 +80,10 @@
             # The crate. crane reads its name and version from Cargo.toml, and
             # cli-plugins's mkCraneChecks shares dev-profile deps across clippy
             # and nextest while building the release package with doCheck = false.
-            # extraFilesets keeps shipped defaults under config/, JSON fixtures
-            # under src/, and all fixtures under tests/fixtures/ in the filtered source.
+            # extraFilesets keeps shipped defaults under config/, plugin
+            # manifests and hook definitions under plugins/, JSON fixtures
+            # under src/, and all fixtures under tests/fixtures/ in the
+            # filtered source.
             craneLib = inputs.crane.mkLib pkgs;
             crate = craneLib.crateNameFromCargoToml { cargoToml = ./Cargo.toml; };
             craneChecks = inputs.cli-plugins.lib.mkCraneChecks {
@@ -89,6 +91,7 @@
               root = ./.;
               extraFilesets = [
                 ./config
+                ./plugins
                 (lib.fileset.fileFilter (file: file.hasExt "json") ./src)
                 ./tests/fixtures
               ];
@@ -117,12 +120,15 @@
               default = config.packages.${crate.pname};
 
               # The Claude Code plugin `git-worktree-manager-hooks`: plugins/claude/
-              # with its scripts' jq and git as store paths. Exposes
+              # with its hooks wired directly to the package's store path. Exposes
               # `passthru.claudePluginName` and `passthru.version` for
               # agent-plugins-nixpkgs' `mkMarketplace`.
               hooks-plugin =
                 let
                   manifest = lib.importJSON ./plugins/claude/.claude-plugin/plugin.json;
+                  hooksJson = pkgs.replaceVars ./plugins/claude/hooks/hooks.json {
+                    gitWorktreeManager = config.packages.${crate.pname};
+                  };
                 in
                 pkgs.runCommand "claude-plugin-${manifest.name}-${manifest.version}"
                   {
@@ -132,11 +138,9 @@
                     };
                   }
                   ''
-                    cp -r ${./plugins/claude} $out
-                    chmod -R u+w $out
-                    substituteInPlace $out/scripts/hook-lib.sh \
-                      --replace-fail 'WT_JQ=jq' 'WT_JQ=${lib.getExe pkgs.jq}' \
-                      --replace-fail 'WT_GIT=git' 'WT_GIT=${lib.getExe pkgs.git}'
+                    mkdir -p "$out/.claude-plugin" "$out/hooks"
+                    cp ${./plugins/claude/.claude-plugin/plugin.json} "$out/.claude-plugin/plugin.json"
+                    cp ${hooksJson} "$out/hooks/hooks.json"
                   '';
 
               # The Antigravity plugin `git-worktree-manager`: plugins/antigravity/
@@ -152,7 +156,6 @@
                 in
                 pkgs.runCommand "antigravity-plugin-${manifest.name}-${manifest.version}"
                   {
-                    nativeBuildInputs = [ pkgs.jq ];
                     passthru = {
                       antigravityPluginName = manifest.name;
                       inherit (manifest) version;
@@ -162,8 +165,6 @@
                     mkdir -p "$out"
                     cp ${./plugins/antigravity/plugin.json} "$out/plugin.json"
                     cp ${hooksJson} "$out/hooks.json"
-                    jq empty "$out/plugin.json"
-                    jq empty "$out/hooks.json"
                   '';
             };
           };

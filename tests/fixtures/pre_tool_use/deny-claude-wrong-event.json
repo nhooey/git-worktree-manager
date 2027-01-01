@@ -1,0 +1,9 @@
+{
+  "session_id": "sess-123",
+  "cwd": "/workspace/git-marshal",
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Write",
+  "tool_input": {
+    "file_path": "/workspace/git-marshal.worktrees/feat-claude/src/main.rs"
+  }
+}

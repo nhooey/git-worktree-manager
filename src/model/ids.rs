@@ -221,5 +221,7 @@ string_enum! {
         HookInstall => "hook install",
         HookUninstall => "hook uninstall",
         HookPreToolUse => "hook pre-tool-use",
+        HookSessionStart => "hook session-start",
+        HookSubagentStop => "hook subagent-stop",
     }
 }
