@@ -1,0 +1,7 @@
+# Full YAML user layout configuration fixture.
+repos-root: ~/file-repos
+workspaces-root: ~/file-workspaces
+views-symlink: ~/file-views
+ssh-aliases:
+  GH-Work: GitHub.com
+  git-custom: git.example.com

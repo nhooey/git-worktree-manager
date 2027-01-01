@@ -1,0 +1,3 @@
+# Legacy TOML fixture unsetting repos_root with an empty string.
+repos_root = ""
+workspaces_root = "~/legacy-only-ws"

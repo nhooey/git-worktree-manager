@@ -48,10 +48,10 @@ pub struct Args {
     /// Explicit worktree directory (overrides --workspaces-root / default layout)
     #[arg(long, value_name = "dir")]
     pub path: Option<PathBuf>,
-    /// Canonical repositories root (overrides GIT_WORKTREE_MANAGER_REPOS_ROOT / config.toml)
+    /// Canonical repositories root (overrides GIT_WORKTREE_MANAGER__REPOS_ROOT / config.yaml)
     #[arg(long = "repos-root", alias = "root", value_name = "dir")]
     pub repos_root: Option<PathBuf>,
-    /// Linked workspaces root (overrides GIT_WORKTREE_MANAGER_WORKSPACES_ROOT / config.toml; falls back to sibling <repo>.worktrees/)
+    /// Linked workspaces root (overrides GIT_WORKTREE_MANAGER__WORKSPACES_ROOT / config.yaml; falls back to sibling <repo>.worktrees/)
     #[arg(long = "workspaces-root", value_name = "dir")]
     pub workspaces_root: Option<PathBuf>,
     /// Who holds the lock (default: $WORKTREE_MANAGER_WHO, $WORKTREES_WHO, or $USER)
@@ -304,7 +304,7 @@ pub fn run(args_in: &Args, system: &mut impl System) -> Result<Status, Failure> 
         reason,
         warnings,
     };
-    match args_in.format.format {
+    match args_in.format.effective_format() {
         Format::Text => system.print(&format!("{}\n", worktree.display()))?,
         Format::Json => print_json(system, &report)?,
     }

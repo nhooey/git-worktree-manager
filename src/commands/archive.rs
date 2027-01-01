@@ -594,7 +594,12 @@ fn write(args: &WriteArgs, system: &mut impl System) -> Result<Status, Failure> 
         repositories,
         &planned,
     );
-    print(system, args.format.format, &report, &text(&report))?;
+    print(
+        system,
+        args.format.effective_format(),
+        &report,
+        &text(&report),
+    )?;
     Ok(status(&report))
 }
 
@@ -632,7 +637,12 @@ fn verify(args: &VerifyArgs, system: &mut impl System) -> Result<Status, Failure
         repositories,
         &[],
     );
-    print(system, args.format.format, &report, &text(&report))?;
+    print(
+        system,
+        args.format.effective_format(),
+        &report,
+        &text(&report),
+    )?;
     Ok(status(&report))
 }
 
@@ -663,7 +673,7 @@ fn list(args: &ListArgs, system: &mut impl System) -> Result<Status, Failure> {
         .iter()
         .map(|a| format!("{} {}\n", a.reference, a.oid))
         .collect();
-    print(system, args.format.format, &listed, &text)?;
+    print(system, args.format.effective_format(), &listed, &text)?;
     Ok(Status::Done)
 }
 
@@ -765,7 +775,7 @@ fn restore(args: &RestoreArgs, system: &mut impl System) -> Result<Status, Failu
         (Ok(_), false) => format!("restored {from}\n"),
         (Err(failure), _) => format!("failed to restore {from}: {failure}\n"),
     };
-    print(system, args.format.format, &restored, &text)?;
+    print(system, args.format.effective_format(), &restored, &text)?;
     Ok(match done {
         Ok(_) => Status::Done,
         Err(_) => Status::Failed,

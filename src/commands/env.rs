@@ -161,7 +161,7 @@ pub fn run(args: &Args, system: &mut impl System) -> Result<Status, Failure> {
         system.environment(),
         Platform::current(),
     );
-    match args.format.format {
+    match args.format.effective_format() {
         Format::Text => system.print(&build_root::render(&exports, args.shell))?,
         Format::Json => print_json(
             system,

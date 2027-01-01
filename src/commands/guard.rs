@@ -56,10 +56,10 @@ pub struct Args {
     /// Whether to warn and exit 0 (remind) or refuse and exit 1 (block)
     #[arg(long, value_enum, value_name = "mode", default_value_t)]
     pub mode: Mode,
-    /// Canonical repositories root (overrides GIT_WORKTREE_MANAGER_REPOS_ROOT / config.toml)
+    /// Canonical repositories root (overrides GIT_WORKTREE_MANAGER__REPOS_ROOT / config.yaml)
     #[arg(long = "repos-root", alias = "root", value_name = "dir")]
     pub repos_root: Option<PathBuf>,
-    /// Linked workspaces root (overrides GIT_WORKTREE_MANAGER_WORKSPACES_ROOT / config.toml)
+    /// Linked workspaces root (overrides GIT_WORKTREE_MANAGER__WORKSPACES_ROOT / config.yaml)
     #[arg(long = "workspaces-root", value_name = "dir")]
     pub workspaces_root: Option<PathBuf>,
     #[command(flatten)]
@@ -276,7 +276,7 @@ pub fn run(args: &Args, system: &mut impl System) -> Result<Status, Failure> {
         repos_root.as_deref(),
         workspaces_root.as_deref(),
     );
-    match args.format.format {
+    match args.format.effective_format() {
         Format::Json => print_json(system, &report)?,
         Format::Text => {
             if let Some(message) = &report.message {

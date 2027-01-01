@@ -415,7 +415,7 @@ pub fn run(args_in: &Args, system: &mut impl System) -> Result<Status, Failure> 
         worktree: worktree.clone(),
         reason,
     };
-    match args_in.format.format {
+    match args_in.format.effective_format() {
         Format::Text => {
             if let Some(wt) = &worktree {
                 system.print(&format!("{}\n", wt.display()))?;

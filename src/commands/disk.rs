@@ -55,7 +55,7 @@ pub fn run_in(args: &Args, located: &Located, system: &mut impl System) -> Resul
         .map(|path| measure(system, path))
         .collect::<Result<Vec<_>, _>>()?;
     let report = disk::report(sourced.floors, &measured);
-    match args.format.format {
+    match args.format.effective_format() {
         Format::Json => print_json(system, &report)?,
         Format::Text => system.print(&disk::text(&sourced, &report))?,
     }

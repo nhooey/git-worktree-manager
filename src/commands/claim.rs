@@ -118,7 +118,7 @@ pub fn run(args_in: &Args, system: &mut impl System) -> Result<Status, Failure> 
         reason: reason.clone(),
         already_held,
     };
-    match args_in.format.format {
+    match args_in.format.effective_format() {
         Format::Text => {
             let verb = if already_held {
                 "claimed (already held)"

@@ -1,0 +1,4 @@
+# Sparse YAML user override fixture setting only repos-root and one alias.
+repos-root: ~/sparse-repos
+ssh-aliases:
+  gh-work: github.com

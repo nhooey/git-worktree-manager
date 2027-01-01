@@ -1,0 +1,3 @@
+# Invalid legacy TOML fixture with an unknown section.
+[extra]
+foo = "bar"

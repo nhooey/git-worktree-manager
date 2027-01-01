@@ -1,0 +1,4 @@
+# Invalid YAML fixture with case-insensitive duplicate ssh-aliases keys.
+ssh-aliases:
+  GH-Work: github.com
+  gh-work: gitlab.com

@@ -339,7 +339,7 @@ pub fn run(args: &Args, system: &mut impl System) -> Result<Status, Failure> {
         worktree: facts.layout.worktree,
         steps,
     };
-    match args.format.format {
+    match args.format.effective_format() {
         Format::Text => system.print(&render(&report))?,
         Format::Json => print_json(system, &report)?,
     }

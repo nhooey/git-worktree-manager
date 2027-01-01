@@ -65,13 +65,13 @@ pub fn run(args: &Args, system: &mut impl System) -> Result<Status, Failure> {
     }
     if args.triage {
         let triaged = triage::build(&run.report, &run.distances);
-        match args.format.format {
+        match args.format.effective_format() {
             ReportFormat::Text => system.print(&triage::render_text(&triaged)),
             ReportFormat::Json => print_json(system, &triaged),
             ReportFormat::Markdown => system.print(&triage::render_markdown(&triaged)),
         }?;
     } else {
-        match args.format.format {
+        match args.format.effective_format() {
             ReportFormat::Text => system.print(&render::text(&run.report)),
             ReportFormat::Json => print_json(system, &run.report),
             ReportFormat::Markdown => system.print(&render::markdown(&run.report)),

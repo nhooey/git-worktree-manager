@@ -7,6 +7,7 @@ pub mod branches;
 pub mod checkouts;
 pub mod claim;
 pub mod clean;
+pub mod config;
 pub mod disk;
 pub mod env;
 pub mod facts;
@@ -206,7 +207,7 @@ pub fn append_event(system: &mut impl System, common_dir: &Path, kind: EventKind
 }
 
 /// Each command's shortest arguments and its name, which the tests parse.
-pub const EXAMPLES: [(&[&str], CommandName); 30] = [
+pub const EXAMPLES: [(&[&str], CommandName); 33] = [
     (&["status"], CommandName::Status),
     (&["sweep", "--dry-run"], CommandName::Sweep),
     (&["new", "fix"], CommandName::New),
@@ -246,6 +247,12 @@ pub const EXAMPLES: [(&[&str], CommandName); 30] = [
     (&["env"], CommandName::Env),
     (&["provision"], CommandName::Provision),
     (&["disk"], CommandName::Disk),
+    (&["config", "show"], CommandName::ConfigShow),
+    (&["config", "check"], CommandName::ConfigCheck),
+    (
+        &["config", "print-default"],
+        CommandName::ConfigPrintDefault,
+    ),
     (&["rules"], CommandName::Rules),
     (&["facts"], CommandName::Facts),
     (&["guard"], CommandName::Guard),

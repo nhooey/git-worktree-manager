@@ -125,20 +125,19 @@ fn test_checkouts_move_repairs_worktrees_quarantines_state_leaves_compat_symlink
     )
     .expect("write catalog");
 
-    // Configure layout via ~/.config/git-worktree-manager/config.toml (verifying
-    // config.toml loading rather than hardcoded layout defaults).
+    // Configure layout via ~/.config/git-worktree-manager/config.yaml (verifying
+    // YAML config loading rather than hardcoded layout defaults).
     let config_dir = join(&sb.var("XDG_CONFIG_HOME"), "git-worktree-manager");
     fs::create_dir_all(&config_dir).expect("config dir");
-    fs::write(
-        join(&config_dir, "config.toml"),
-        format!(
-            "repos_root = \"{}\"\nworkspaces_root = \"{}\"\nviews_symlink = \"{}\"\n",
-            canonical_root, workspaces_root, views_link
-        ),
-    )
-    .expect("write config.toml");
+    let config_yaml = serde_yaml_ng::to_string(&serde_json::json!({
+        "repos-root": canonical_root,
+        "workspaces-root": workspaces_root,
+        "views-symlink": views_link,
+    }))
+    .expect("yaml");
+    fs::write(join(&config_dir, "config.yaml"), config_yaml).expect("write config.yaml");
 
-    // 1. Status loads repos_root and workspaces_root from config.toml without
+    // 1. Status loads repos-root and workspaces-root from config.yaml without
     // counting `.worktrees/` as standalone repos.
     let status = sb.run(
         &[

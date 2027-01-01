@@ -56,6 +56,14 @@ fn test_repository_folders() {
         Some(PathBuf::from(format!("/h/.config/{PROGRAM}/floor")))
     );
     assert_eq!(
+        config_file(&home),
+        Some(PathBuf::from(format!("/h/.config/{PROGRAM}/config.yaml")))
+    );
+    assert_eq!(
+        legacy_config_file(&home),
+        Some(PathBuf::from(format!("/h/.config/{PROGRAM}/config.toml")))
+    );
+    assert_eq!(
         backup_root(&home),
         Some(PathBuf::from("/h/backups/git-archive"))
     );

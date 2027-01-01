@@ -48,6 +48,9 @@ Every command takes `--help`, and long options only.
 | [`env`](#env) | Prints the build root's export lines, and does nothing else |
 | [`provision`](#provision) | Copies settings into a new worktree and allows its `.envrc` |
 | [`disk`](#disk) | Prints the disk floors, each volume's free space and its state |
+| [`config show`](#config) | Prints the effective merged YAML configuration with per-key provenance |
+| [`config check`](#config) | Validates the effective configuration layers and exits 0 or 1 |
+| [`config print-default`](#config) | Prints the shipped default YAML configuration verbatim with comments |
 | [`rules`](#rules-and-facts) | Prints the rules, each with its id |
 | [`facts`](#rules-and-facts) | Prints the facts the plan is made from, for debugging; its shape may move |
 | [`guard`](#guard) | Warns or blocks when running in a dirty or default-branch main checkout instead of a linked worktree |
@@ -257,6 +260,29 @@ git-worktree-manager disk [OPTIONS]
 
 It reads, and creates and writes nothing. See [The disk floors](#the-disk-floors).
 
+### config
+
+```text
+git-worktree-manager config show [--config <file>] [--set <key=value>]... [--format text|json | --json]
+git-worktree-manager config check [--config <file>] [--set <key=value>]... [--format text|json | --json]
+git-worktree-manager config print-default
+```
+
+- **`show`:** prints the effective merged layout configuration as YAML annotated with `# <origin>` provenance comments (or structured JSON with `--format json` / `--json`).
+- **`check`:** validates the merged configuration and exits 0 (`config ok`) or 1 when configuration loading or validation fails.
+- **`print-default`:** prints the shipped `config/git-worktree-manager.default.yaml` file verbatim with comments.
+
+Layout configuration layers merge in lowest-to-highest precedence order:
+
+- **Defaults:** shipped `config/git-worktree-manager.default.yaml`.
+- **User file:** `--config <file>`, `GIT_WORKTREE_MANAGER_CONFIG`, or `${XDG_CONFIG_HOME:-~/.config}/git-worktree-manager/config.yaml` (falling back read-only to `config.toml` with a deprecation warning).
+- **Double-underscore environment:** `GIT_WORKTREE_MANAGER__*` variables in kebab-case.
+- **Single-underscore environment:**
+  - `GIT_WORKTREE_MANAGER_REPOS_ROOT`
+  - `GIT_WORKTREE_MANAGER_WORKSPACES_ROOT`
+  - `GIT_WORKTREE_MANAGER_VIEWS_SYMLINK`
+- **CLI overrides:** repeatable `--set <key=value>` flags and command-specific path options.
+
 ### rules and facts
 
 ```text
@@ -293,7 +319,8 @@ Fast preflight check for hooks and agent sessions. Triggers when the target work
 - **The default branch:** the target of `refs/remotes/origin/HEAD`, else the manifest's `default_branch`, else `--default-branch <branch>`. Each counts only when `refs/remotes/origin/<branch>` holds a commit, so `--default-branch main` on a clone without `origin` names none.
   - A repository with none is planned as "no default branch". Nothing in it is removed but the record of a worktree whose folder is gone and orphaned build output.
 - **Acting:** `sweep`, `finish`, `clean`, `archive write` and `archive restore` act unless given `--dry-run`, under which they change nothing and print what they would do.
-- **Output:** `--format text` (the default), `json` or `markdown`; `markdown` is for `status` and `sweep`. Text and Markdown are rendered from the JSON report by pure functions, and nothing parses them.
+- **Output:** `--format text` (the default), `json` (shorthand `--json`) or `markdown`; `markdown` is for `status`, `sweep` and `branches`.
+  Text and Markdown are rendered from the JSON report by pure functions, and nothing parses them.
 - **Sizes** on disk are measured only with `--size`.
 - **Fetching** is the caller's: run `git fetch --prune` before a sweep.
 
@@ -463,7 +490,8 @@ Under `--format json`, a command that fails before it has a report prints `{"sch
 
 An archive that fails its compare is no error of this kind: it is reported in the report's `backup` and on its branch, and the run exits 1.
 
-A command that needs a repository, `env` included, fails outside one with `not-a-repository`, which it says only on standard error, printing nothing on standard output. Three need none, and exit as anywhere else: `rules`; the hook; and `status`, `sweep`, `archive write` and `archive verify` given `--repositories <file>`, which report an entry that is no repository as skipped.
+A command that needs a repository, `env` included, fails outside one with `not-a-repository`, which it says only on standard error, printing nothing on standard output.
+Commands that need no repository exit as anywhere else: `config`, `rules`, the hook, and `status`, `sweep`, `archive write` and `archive verify` given `--repositories <file>` (which report an entry that is no repository as skipped).
 
 ### Other commands' JSON
 
@@ -477,6 +505,8 @@ Each has `schema` and `command`, the command's name as it is typed, such as `"ar
 | `env` | `{"schema", "command", "worktree", "languages", "exports": [{"name", "value"}]}`: the lines `env` prints as text, with `value` null for an unset |
 | `provision` | `{"schema", "command", "worktree", "steps": [{"step", "outcome", "detail"}]}`: the steps `repo`, `worktree`, `never-index`, `time-machine`, `settings` and `direnv`, each `done`, `skipped` or `failed` |
 | `disk` | `{"schema", "command", "floors": {"build_gb", "cleanup_only_gb"}, "disks": [{"path", "free_gb", "state"}]}`, the state `ok`, `below-build` or `cleanup-only` |
+| `config show` | `{"schema", "command", "source", "deprecated_toml", "config": {"repos_root", "workspaces_root", "views_symlink", "ssh_aliases"}, "provenance", "warnings"}` |
+| `config check` | `{"schema", "command", "ok", "source", "deprecated_toml", "warnings"}` |
 | `rules` | `{"schema", "command", "branch_rules": [{"id", "state", "when", "action", "reason"}], "worktree_tests": [{"name", "passes", "reason"}], "worktree_rules": [{"id", "when", "action"}], "reasons": [{"code", "text"}], "attention": [{"code", "on", "when"}]}` |
 | `facts` | `{"schema", "command", "facts", "settings"}`, one object per repository, in either format |
 | `hook install`, `hook uninstall` | `{"schema", "command", "dry_run", "hooks_dir", "hooks": [{"hook", "path", "outcome", "detail"}], "gc_root": {"path", "outcome", "detail"}}` |
@@ -754,6 +784,7 @@ All but the backup derive from the program's name, written once, in `Cargo.toml`
 | --- | --- |
 | State | `${XDG_STATE_HOME:-~/.local/state}/git-worktree-manager/<repo>-<hash8>/`, holding `events.jsonl`, `sweep.lock`, `sweep.pending` and `last-sweep.json` |
 | Build root | `${XDG_CACHE_HOME:-~/.cache}/git-worktree-manager/<repo>-<hash8>/` |
+| User config | `${XDG_CONFIG_HOME:-~/.config}/git-worktree-manager/config.yaml` (override with `GIT_WORKTREE_MANAGER_CONFIG`) |
 | Floors file | `${XDG_CONFIG_HOME:-~/.config}/git-worktree-manager/floor` |
 | Backup | `~/backups/git-archive/` |
 | Variables | `WORKTREE_MANAGER_LOG`, `WORKTREE_MANAGER_DEFAULT_REF`, `WORKTREE_MANAGER_FLOOR_BUILD_GB`, `WORKTREE_MANAGER_FLOOR_CLEANUP_ONLY_GB`, `WORKTREE_MANAGER_BUILD_ROOT`, `WORKTREE_MANAGER_BUILD_DIR` and `WORKTREE_MANAGER_EXPORTED` |

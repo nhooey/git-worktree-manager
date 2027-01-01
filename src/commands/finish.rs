@@ -245,7 +245,7 @@ pub fn run(args: &Args, system: &mut impl System) -> Result<Status, Failure> {
         to_second(now),
         vec![report::of(&planned.plan, &outcomes)],
     );
-    match args.format.format {
+    match args.format.effective_format() {
         Format::Text => system.print(&render::text(&report)),
         Format::Json => print_json(system, &report),
     }?;

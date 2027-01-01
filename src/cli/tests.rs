@@ -22,7 +22,7 @@ fn test_a_repeated_option_keeps_its_last_value() {
     else {
         panic!("disk parses");
     };
-    assert_eq!(args.format.format, Format::Text);
+    assert_eq!(args.format.effective_format(), Format::Text);
     let Ok(Command::Archive(commands::archive::Command::Write(args))) = parse(argv(&[
         "archive",
         "write",
@@ -80,6 +80,10 @@ fn test_bad_usage_is_an_error() {
         &["log"],
         &["verdict", "x"],
         &["status", "--dry"],
+        &["status", "--json", "--format", "text"],
+        &["disk", "--json", "--format", "json"],
+        &["config"],
+        &["config", "print-default", "--json"],
         &["guard", "--mode", "strict"],
     ] {
         assert!(parse(argv(words)).is_err(), "{words:?}");
@@ -203,6 +207,29 @@ fn test_every_command_parses_with_its_options() {
         &["provision"],
         &["provision", "wt"],
         &["disk", "--format", "json"],
+        &["disk", "--json"],
+        &["status", "--json"],
+        &["config", "show"],
+        &[
+            "config",
+            "show",
+            "--config",
+            "config.yaml",
+            "--set",
+            "repos-root=~/repos",
+            "--set",
+            "ssh-aliases.gh=github.com",
+            "--json",
+        ],
+        &[
+            "config",
+            "check",
+            "--config",
+            "config.yaml",
+            "--format",
+            "json",
+        ],
+        &["config", "print-default"],
         &["rules"],
         &["facts", "--repository", "app", "--size"],
         &[
@@ -327,7 +354,15 @@ fn test_each_command_knows_its_name_and_format() {
     }
     let json = |words: &[&str]| parse(argv(words)).expect("parses").json();
     assert!(json(&["status", "--format", "json"]));
+    assert!(json(&["status", "--json"]));
+    assert!(json(&["sweep", "--dry-run", "--json"]));
+    assert!(json(&["branches", "--json"]));
     assert!(json(&["archive", "list", "--format", "json"]));
+    assert!(json(&["archive", "list", "--json"]));
+    assert!(json(&["config", "show", "--json"]));
+    assert!(json(&["config", "check", "--format", "json"]));
     assert!(json(&["guard", "--format", "json"]));
+    assert!(json(&["guard", "--json"]));
     assert!(!json(&["status", "--format", "markdown"]));
+    assert!(!json(&["config", "print-default"]));
 }
