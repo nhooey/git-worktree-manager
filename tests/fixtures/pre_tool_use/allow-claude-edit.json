@@ -1,0 +1,14 @@
+{
+  "session_id": "sess-123",
+  "transcript_path": "/tmp/claude-transcript.jsonl",
+  "cwd": "/workspace/git-marshal",
+  "permission_mode": "default",
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Edit",
+  "tool_use_id": "toolu_03",
+  "tool_input": {
+    "file_path": "/workspace/git-marshal.worktrees/feat-claude/src/lib.rs",
+    "old_string": "a",
+    "new_string": "b"
+  }
+}

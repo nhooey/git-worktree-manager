@@ -1,0 +1,8 @@
+{
+  "conversationId": "conv-123",
+  "rootConversationId": "conv-123",
+  "workspacePaths": ["__CWD__"],
+  "transcriptPath": "/tmp/agy-transcript.jsonl",
+  "hookEventName": "SessionStart",
+  "cwd": "__CWD__"
+}

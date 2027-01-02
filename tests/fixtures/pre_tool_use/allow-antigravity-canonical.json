@@ -1,0 +1,20 @@
+{
+  "conversationId": "conv-123",
+  "rootConversationId": "conv-123",
+  "workspacePaths": ["/workspace/git-marshal"],
+  "transcriptPath": "/tmp/transcript.jsonl",
+  "artifactDirectoryPath": "/tmp/artifacts",
+  "modelName": "gemini-pro",
+  "lastUserInput": "edit worktree file",
+  "hookEventName": "PreToolUse",
+  "cwd": "/workspace/git-marshal",
+  "stepIdx": 3,
+  "toolCall": {
+    "id": "call-001",
+    "name": "write_file",
+    "args": {
+      "Path": "/workspace/git-marshal.worktrees/feat-canonical/src/lib.rs",
+      "Content": "pub fn ok() {}\n"
+    }
+  }
+}

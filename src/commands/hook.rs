@@ -1,9 +1,12 @@
 //! `hook`: git's hooks (`reference-transaction`, `post-checkout`,
-//! `post-rewrite`) and their installer (`install`, `uninstall`).
+//! `post-rewrite`), their installer (`install`, `uninstall`), and coding-agent
+//! lifecycle hooks (`pre-tool-use`, `session-start`, `subagent-stop`).
 //!
-//! The three hook subcommands always exit 0 and print nothing on standard
+//! Git's three hook subcommands always exit 0 and print nothing on standard
 //! output: a failure is said on standard error, and git goes on. They open no
 //! repository through gitoxide and run no `git`.
+//! Agent hook subcommands always exit 0 and fail open; `session-start` and
+//! `subagent-stop` log failures to `hooks.log` without writing to stderr.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -12,10 +15,13 @@ use serde::Serialize;
 
 use crate::build_root;
 use crate::cli::{DefaultBranchArg, DryRunArg, Format, FormatArg, RepositoryArg};
+use crate::commands::release::ReleaseDecision;
 use crate::commands::{Status, print_json};
 use crate::config::{LayoutConfig, LayoutOverrides};
 use crate::hook::install::{self, Existing, GcRootAction, InstallAction, UninstallAction};
 use crate::hook::{self, COMMITTED, HookKind};
+use crate::locate::{self, Reach};
+use crate::model::event::{Event, EventKind};
 use crate::model::ids::{CommandName, DefaultSource};
 use crate::model::report::SCHEMA;
 use crate::names::{self, EVENTS_FILE, PROGRAM, Variable};
@@ -37,8 +43,12 @@ pub enum Command {
     Install(InstallArgs),
     /// Remove only the git hook shims installed by this program
     Uninstall(UninstallArgs),
-    /// Evaluate an Antigravity PreToolUse payload on stdin and allow file tools targeting the active workspace's linked worktree or owning repo
+    /// Evaluate an agent PreToolUse payload on stdin and allow file tools targeting the active workspace's linked worktree or owning repo
     PreToolUse(PreToolUseArgs),
+    /// Surface the last sweep's attention notice once per day per repository for an agent SessionStart hook
+    SessionStart,
+    /// Release a stopped Claude Code subagent's own worktree lock for a SubagentStop hook
+    SubagentStop,
 }
 
 #[derive(clap::Args, Clone, Debug, PartialEq, Eq)]
@@ -181,10 +191,45 @@ pub fn run(command: &Command, system: &mut impl System) -> Result<Status, Failur
             pre_tool_use(args, system);
             Ok(Status::Done)
         }
+        Command::SessionStart => {
+            session_start(system);
+            Ok(Status::Done)
+        }
+        Command::SubagentStop => {
+            subagent_stop(system);
+            Ok(Status::Done)
+        }
     }
 }
 
-// pre-tool-use ----------------------------------------------------------------
+// agent lifecycle hooks -------------------------------------------------------
+
+fn log_hook_failure(system: &mut impl System, hook_name: &str, detail: &str) {
+    let Some(log_path) = names::hooks_log_file(system.environment()) else {
+        return;
+    };
+    let line = hook::envelope::format_hook_log_line(system.now(), hook_name, detail);
+    let _ = system.append(&log_path, line.as_bytes());
+}
+
+fn append_hook_event(
+    system: &mut impl System,
+    common_dir: &Path,
+    kind: EventKind,
+) -> Result<(), Failure> {
+    let Some(state) = names::state_dir(system.environment(), common_dir) else {
+        return Ok(());
+    };
+    let log = state.join(EVENTS_FILE);
+    let event = Event {
+        time: system.now(),
+        pid: system.pid(),
+        kind,
+    };
+    let line = serde_json::to_string(&event)
+        .map_err(|error| Failure::step_failed(format!("could not serialise event: {error}")))?;
+    system.append(&log, format!("{line}\n").as_bytes())
+}
 
 fn pre_tool_use(args: &PreToolUseArgs, system: &mut impl System) {
     let Ok(input) = system.stdin() else {
@@ -199,15 +244,116 @@ fn pre_tool_use(args: &PreToolUseArgs, system: &mut impl System) {
         },
     )
     .unwrap_or_default();
-    let decision = hook::pre_tool_use::evaluate_with_roots(
+    if let Some(output) = hook::pre_tool_use::evaluate_envelope_with_roots(
         &input,
         system,
         layout.repos_root.as_deref(),
         layout.workspaces_root.as_deref(),
-    );
-    if decision == hook::pre_tool_use::Decision::Allow {
-        let _ = system.print(hook::pre_tool_use::ALLOW_JSON);
+    ) {
+        let _ = system.print(&output);
     }
+}
+
+fn session_start(system: &mut impl System) {
+    if let Err(failure) = run_session_start(system) {
+        log_hook_failure(system, hook::envelope::SESSION_START_EVENT, &failure.detail);
+    }
+}
+
+fn run_session_start(system: &mut impl System) -> Result<(), Failure> {
+    let input = system.stdin()?;
+    let Some(payload) = hook::session_start::parse_event(&input) else {
+        return Ok(());
+    };
+    let current_dir = system.current_dir()?;
+    let target = hook::session_start::target_dir(&payload, &current_dir);
+    let Some(located) = locate::locate(system, target, Reach::Upward)? else {
+        return Ok(());
+    };
+    let today = hook::session_start::today_date(system.now(), &system.time_zone());
+    let stamp = names::session_notice_stamp(system.environment(), &located.common_dir);
+    if let Some(stamp_path) = stamp.as_deref() {
+        let existing = system.read_file(stamp_path)?;
+        if hook::session_start::already_reported(existing.as_deref(), &today) {
+            return Ok(());
+        }
+    }
+    let Some(notice) = crate::sweep::backstop::notice_for_common_dir(system, &located.common_dir)?
+    else {
+        return Ok(());
+    };
+    let output = hook::session_start::encode_notice(payload.style, &notice)?;
+    system.print(&output)?;
+    if let Some(stamp_path) = stamp.as_deref() {
+        system.write_file(stamp_path, format!("{today}\n").as_bytes())?;
+    }
+    Ok(())
+}
+
+fn subagent_stop(system: &mut impl System) {
+    if let Err(failure) = run_subagent_stop(system) {
+        log_hook_failure(system, hook::envelope::SUBAGENT_STOP_EVENT, &failure.detail);
+    }
+}
+
+fn run_subagent_stop(system: &mut impl System) -> Result<(), Failure> {
+    let input = system.stdin()?;
+    let Some(event) = hook::subagent_stop::parse_event(&input) else {
+        return Ok(());
+    };
+    let cwd = match event.cwd {
+        Some(dir) => dir,
+        None => system.current_dir()?,
+    };
+    let Some(located) = locate::locate(system, &cwd, Reach::Upward)? else {
+        return Ok(());
+    };
+    let Some(cwd_top) = located.worktree else {
+        return Ok(());
+    };
+    let (main, registered) = read::worktree_locks(system, &located.common_dir)?;
+    let resolved_candidates: Vec<PathBuf> =
+        hook::subagent_stop::candidate_paths(&cwd_top, main.as_deref(), &event.agent_id)
+            .into_iter()
+            .filter_map(|candidate| system.real_path(&candidate).ok())
+            .collect();
+    let Some(matched) =
+        hook::subagent_stop::resolve_agent_worktree(&resolved_candidates, &registered)
+    else {
+        return Ok(());
+    };
+    let ReleaseDecision::Unlock(previous_reason) =
+        hook::subagent_stop::decide_unlock(matched, &event.agent_id)
+    else {
+        return Ok(());
+    };
+    let repo_dir = main.as_deref().unwrap_or(&located.common_dir);
+    let done = system.git_act(
+        repo_dir,
+        &system::args([
+            OsStr::new("worktree"),
+            OsStr::new("unlock"),
+            matched.path.as_os_str(),
+        ]),
+    )?;
+    if !done.success() {
+        return Err(Failure::step_failed(format!(
+            "git worktree unlock {} exited {}: {}",
+            matched.path.display(),
+            done.code,
+            done.stderr.trim()
+        )));
+    }
+    append_hook_event(
+        system,
+        &located.common_dir,
+        EventKind::LockRelease {
+            worktree: matched.path.clone(),
+            previous_reason: Some(previous_reason),
+            by: Some(hook::envelope::SUBAGENT_STOP_EVENT.to_owned()),
+        },
+    )?;
+    Ok(())
 }
 
 // reference-transaction -------------------------------------------------------

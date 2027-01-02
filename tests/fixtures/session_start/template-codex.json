@@ -1,0 +1,7 @@
+{
+  "session_id": "codex-123",
+  "transcript_path": "/tmp/codex-rollout.jsonl",
+  "cwd": "__CWD__",
+  "hook_event_name": "SessionStart",
+  "source": "startup"
+}

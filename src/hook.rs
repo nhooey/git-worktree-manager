@@ -2,9 +2,12 @@
 //! their installer: pure log-line formatting, shim generation, and
 //! install/uninstall planning.
 
+pub mod envelope;
 pub mod install;
 pub mod pre_tool_use;
+pub mod session_start;
 mod shim;
+pub mod subagent_stop;
 
 pub use shim::{is_ours, marker, shim, shim_for};
 

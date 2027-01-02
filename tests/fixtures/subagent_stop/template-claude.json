@@ -1,0 +1,12 @@
+{
+  "session_id": "sess-123",
+  "transcript_path": "/tmp/claude-transcript.jsonl",
+  "cwd": "__CWD__",
+  "permission_mode": "default",
+  "hook_event_name": "SubagentStop",
+  "agent_id": "__AGENT__",
+  "agent_type": "Explore",
+  "agent_transcript_path": "/tmp/claude-subagent.jsonl",
+  "last_assistant_message": "Finished task.",
+  "stop_hook_active": false
+}

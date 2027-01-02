@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2030,SC2031 # each subshell intentionally isolates PRJ_ROOT
 set -euo pipefail
 
 : "${REPORT_SHELL_HOOK:?}"

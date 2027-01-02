@@ -59,6 +59,9 @@ Every command takes `--help`, and long options only.
 | [`hook post-rewrite`](#the-hook) | Logs each old-to-new commit pair replaced by an amend or rebase |
 | [`hook install`](#installing-the-hook) | Installs the three git hook shims into the repository's hooks folder |
 | [`hook uninstall`](#installing-the-hook) | Removes only the git hook shims installed by this program |
+| [`hook pre-tool-use`](#agent-hooks) | Evaluates an agent `PreToolUse` payload on stdin and allows file tools targeting the active workspace's linked worktrees |
+| [`hook session-start`](#agent-hooks) | Emits a repository's last-sweep attention notice once per day in the caller's `SessionStart` wire envelope |
+| [`hook subagent-stop`](#agent-hooks) | Releases a stopped Claude Code subagent's own worktree lock on `SubagentStop` |
 
 ### status
 
@@ -650,6 +653,16 @@ Three subcommands back git's hooks:
 - **`hook post-rewrite <cause>`:** reads `<old> <new>` pairs from standard input and logs one `rewrite` line per pair, so commits replaced by an amend or rebase can be found later.
 
 All three exit 0 once their arguments parse, whatever else fails, so they never fail git.
+
+### Agent hooks
+
+Three subcommands back the bundled Claude Code (`plugins/claude/`) and Antigravity CLI (`plugins/antigravity/`) hook plugins directly, reading event JSON from standard input and always exiting 0:
+
+- **`hook pre-tool-use [--repos-root <dir>] [--workspaces-root <dir>]`:** evaluates Antigravity (`antigravity_protojson`) and Claude Code (`claude_hook_specific`) `PreToolUse` payloads for file tools targeting the active workspace's linked worktrees or owning primary checkout, printing the matching allow envelope (`{"decision":"allow"}` or `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}`) and passing everything else through silently.
+- **`hook session-start`:** reads `last-sweep.json` for the payload's repository without scanning git and, once per local calendar day per repository when items wait on a person, emits the attention notice wrapped in the caller's `SessionStart` context-injection envelope (`hookSpecificOutput.additionalContext` for Claude Code/Codex, `injectSteps[].systemMessage.systemMessage` for Antigravity CLI).
+- **`hook subagent-stop`:** validates `agent_id` (`[A-Za-z0-9_-]+`), locates a git-registered `.claude/worktrees/agent-<agent_id>` worktree from the payload's checkout, main checkout, or agent worktree, unlocks it only when locked by that Claude agent, and records a `lock-release` entry attributed to `SubagentStop`.
+
+Failures in `hook session-start` and `hook subagent-stop` append one UTC-timestamped line to `${XDG_STATE_HOME:-~/.local/state}/git-worktree-manager/hooks.log` while keeping standard output and standard error empty.
 
 ### The log
 

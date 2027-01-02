@@ -75,46 +75,61 @@ in
 
         crate-clippy = craneChecks.clippy;
 
-        # The built plugin's hook scripts: shellcheck, then
-        # tests/plugin/hooks.bats with a stub `git-worktree-manager`
-        # over temporary repositories.
+        # The built Claude Code plugin: verifies layout, zero symlinks,
+        # substituted store path, absence of jq in its runtime closure,
+        # and smoke invocations of both wired Rust hook subcommands.
         hooks-plugin =
+          let
+            closure = pkgs.closureInfo { rootPaths = [ config.packages.hooks-plugin ]; };
+          in
           pkgs.runCommand "git-worktree-manager-hooks-plugin-check"
             {
               nativeBuildInputs = [
-                pkgs.bash
-                pkgs.bats
-                pkgs.git
-                pkgs.jq
-                pkgs.shellcheck
+                pkgs.coreutils
+                pkgs.findutils
+                pkgs.gnugrep
               ];
             }
             ''
-              shellcheck -x -P SCRIPTDIR ${config.packages.hooks-plugin}/scripts/*.sh
-              export TMPDIR=$PWD/tmp
-              mkdir -p "$TMPDIR"
-              PLUGIN_ROOT=${config.packages.hooks-plugin} bats ${../tests/plugin}/hooks.bats
-              touch $out
+              plugin=${config.packages.hooks-plugin}
+              expected_bin=${lib.getExe config.packages.${crate.pname}}
+              test -z "$(find "$plugin" -type l)"
+              test -f "$plugin/.claude-plugin/plugin.json"
+              test -f "$plugin/hooks/hooks.json"
+              test ! -e "$plugin/scripts"
+              ! grep -q '@gitWorktreeManager@' "$plugin/hooks/hooks.json"
+              grep -qF "$expected_bin hook session-start" "$plugin/hooks/hooks.json"
+              grep -qF "$expected_bin hook subagent-stop" "$plugin/hooks/hooks.json"
+              ! grep -qE '/[a-z0-9]{32}-jq(-|$)' ${closure}/store-paths
+              out_start=$("$expected_bin" hook session-start </dev/null)
+              test -z "$out_start"
+              out_stop=$("$expected_bin" hook subagent-stop </dev/null)
+              test -z "$out_stop"
+              touch "$out"
             '';
 
-        # The built Antigravity plugin: tests/plugin/antigravity.bats
-        # validates the manifest, resolved store path, symlink-free
-        # layout, and a smoke invocation of the wired command.
+        # The built Antigravity plugin: verifies layout, zero symlinks,
+        # substituted store path, and a smoke invocation of the wired
+        # PreToolUse Rust hook subcommand.
         antigravity-plugin =
           pkgs.runCommand "git-worktree-manager-antigravity-plugin-check"
             {
               nativeBuildInputs = [
-                pkgs.bash
-                pkgs.bats
-                pkgs.jq
+                pkgs.coreutils
+                pkgs.findutils
+                pkgs.gnugrep
               ];
             }
             ''
-              PLUGIN_ROOT=${config.packages.antigravity-plugin} \
-              EXPECTED_BIN=${lib.getExe config.packages.${crate.pname}} \
-              EXPECTED_VERSION=${lib.escapeShellArg crate.version} \
-              DENY_FIXTURE=${../tests/fixtures/pre_tool_use/deny-non-file-tool.json} \
-                bats ${../tests/plugin}/antigravity.bats
+              plugin=${config.packages.antigravity-plugin}
+              expected_bin=${lib.getExe config.packages.${crate.pname}}
+              test -z "$(find "$plugin" -type l)"
+              test -f "$plugin/plugin.json"
+              test -f "$plugin/hooks.json"
+              ! grep -q '@gitWorktreeManager@' "$plugin/hooks.json"
+              grep -qF "$expected_bin hook pre-tool-use" "$plugin/hooks.json"
+              out_pre=$("$expected_bin" hook pre-tool-use < ${../tests/fixtures/pre_tool_use/deny-non-file-tool.json})
+              test -z "$out_pre"
               touch "$out"
             '';
 
@@ -153,10 +168,6 @@ in
           rust = true;
         };
       };
-
-      # `checks.hooks-plugin` runs `shellcheck -x -P SCRIPTDIR` over the sourced
-      # plugin scripts; treefmt's bare shellcheck cannot follow SCRIPTDIR sources.
-      treefmt.programs.shellcheck.enable = false;
 
       # numtide/devshell installs its launcher as $DEVSHELL_DIR/bin/<name>,
       # so the name must not be a command's: inside this devshell it would

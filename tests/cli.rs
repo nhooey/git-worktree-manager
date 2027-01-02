@@ -68,6 +68,8 @@ fn test_the_commands_are_the_nodes() {
             "hook install",
             "hook uninstall",
             "hook pre-tool-use",
+            "hook session-start",
+            "hook subagent-stop",
         ]
     );
 }
